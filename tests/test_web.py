@@ -1823,6 +1823,26 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(seen["motor"], [])
         self.assertFalse((self.store.directory(job["id"]) / web.LIVE_SCOPE).exists())
 
+    def test_removing_a_stale_live_scope_insists_while_the_engine_is_reading_it(self):
+        # En Windows no se puede borrar un fichero abierto por otro proceso; la lectura del motor es breve.
+        job = self.create()
+        directory = self.store.directory(job["id"])
+        with closing(self.store.database()) as con:
+            scope = auditoria.scope(con, self.audit["id"])
+        web.write_live_scope(directory, scope)
+        unlink, attempts = Path.unlink, []
+        def busy_twice(path, missing_ok=False):
+            attempts.append(path.name)
+            if len(attempts) <= 2:
+                raise PermissionError("en uso por otro proceso")
+            unlink(path, missing_ok=missing_ok)
+        with patch("dedalo.web.write_live_scope", side_effect=OSError("disco lleno")), \
+             patch.object(Path, "unlink", busy_twice), redirect_stderr(io.StringIO()):
+            self.assertFalse(self.store._live_scope(job["id"], scope))
+        self.assertEqual(attempts, [web.LIVE_SCOPE] * 3)
+        self.assertFalse((directory / web.LIVE_SCOPE).exists())
+        self.assertFalse((directory / "parar").exists())  # se retiró: no hizo falta pedir la parada
+
     def test_a_prepared_run_that_cannot_be_replanned_does_not_keep_the_scope_from_a_running_capture(self):
         broken, job = self.create(), self.create()
         shutil.rmtree(self.store.directory(broken["id"]))  # preparada y sin carpeta: su recálculo falla

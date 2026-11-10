@@ -796,11 +796,20 @@ class PortalStore:
             return True
         except Exception as exc:
             print(f"Error del portal: no se pudo escribir el alcance vigente de {job_id}: {exc}", file=sys.stderr)
-        try:
-            (directory / LIVE_SCOPE).unlink(missing_ok=True)
-        except OSError as exc:
-            print(f"Error del portal: tampoco se pudo retirar el alcance anterior de {job_id}: {exc}", file=sys.stderr)
-            self._request_stop(job_id)
+        # En Windows no se puede borrar un fichero mientras el motor o su proxy lo leen; son lecturas
+        # breves, así que se insiste durante un segundo, como al sustituirlo (report.replace).
+        for attempt in range(20):
+            try:
+                (directory / LIVE_SCOPE).unlink(missing_ok=True)
+                return False
+            except PermissionError as exc:
+                failure = exc
+                time.sleep(0.05)
+            except OSError as exc:
+                failure = exc
+                break
+        print(f"Error del portal: tampoco se pudo retirar el alcance anterior de {job_id}: {failure}", file=sys.stderr)
+        self._request_stop(job_id)
         return False
 
     def _manifest(self, meta):
