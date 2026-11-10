@@ -13,6 +13,7 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+import platform
 import queue
 import re
 import secrets
@@ -2384,7 +2385,38 @@ def ensure_gowitness(explicit):
         print(f"Aviso: {exc}", flush=True)
 
 
+# El explorador de Windows visto desde WSL: con una URL, la abre en el navegador por defecto de Windows.
+EXPLORADOR_WSL = Path("/mnt/c/Windows/explorer.exe")
+
+BANNER = r"""
+    ____           __      __
+   / __ \___  ____/ /___ _/ /___
+  / / / / _ \/ __  / __ `/ / __ \
+ / /_/ /  __/ /_/ / /_/ / / /_/ /
+/_____/\___/\__,_/\__,_/_/\____/
+"""
+
+
+def abrir_navegador(url):
+    """Abre el portal en el navegador; desde WSL, en el de Windows, que es donde se usa.
+
+    En WSL no suele haber un navegador de Linux por defecto. El explorador de Windows se lanza
+    sin shell, por su ruta fija y con la URL del portal como único argumento.
+    """
+    if "microsoft" in platform.uname().release.lower() and EXPLORADOR_WSL.is_file():
+        try:
+            # explorer.exe devuelve 1 aunque abra la URL: su código de salida no dice nada.
+            subprocess.run([str(EXPLORADOR_WSL), url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass  # la dirección ya está escrita en la terminal
+        return
+    webbrowser.open(url)
+
+
 def serve_portal(args):
+    if sys.stdout.isatty():  # adorno de terminal: fuera de un registro o una tubería
+        print(BANNER, flush=True)
     report.comprobar_longitud(Path(args.datos), report.HOLGURA_DATOS)
     ensure_gowitness(args.gowitness)
     if args.arrancar_ollama:
@@ -2405,9 +2437,9 @@ def serve_portal(args):
         raise
     url = f"http://127.0.0.1:{server.server_address[1]}"
     store.actualizar_nvd_en_segundo_plano()  # ya enlazado el puerto; por detrás, como Ollama: no espera a la descarga
-    print(f"Portal dedalo: {url}\nDatos: {store.root}\nCtrl+C para cerrar.", flush=True)
+    print(f"\nListo: el portal está en {url}\nDatos: {store.root}\nDeja esta terminal abierta; Ctrl+C para cerrar.", flush=True)
     if args.abrir:
-        webbrowser.open(url)
+        abrir_navegador(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

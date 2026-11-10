@@ -27,7 +27,7 @@ La consola (`capturar`, `ver`) se mantiene como está; las auditorías son del p
 
 - **Entorno real:** el equipo Windows del auditor, conectado a la red de laboratorio o del cliente.
 - **Sin red:** `ejemplos/inventario.xml` para el inventario y `python -m tests.integration_local` para capturas contra webs locales.
-- Primera versión probada en Windows. Linux, en particular Kali, queda pendiente de una prueba real.
+- Primera versión probada en Windows y, sin red, en Kali sobre WSL 2 (instalación, pruebas unitarias y de integración y portal). En Linux queda pendiente la prueba contra una red real.
 
 ## 0.3 Alcance
 
