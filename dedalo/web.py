@@ -754,21 +754,54 @@ class PortalStore:
                 owners = auditoria.audits_by_execution(con)
                 scope = auditoria.scope(con, audit_id)
             self.scope_changes += 1
+            mine = [(job_id, meta) for job_id, meta in self.jobs.items() if owners.get(job_id) == audit_id]
+            # Primero lo lanzado, que es lo que conecta, y cada captura por separado: conserva su plan,
+            # pero su motor relee el alcance vivo antes de cada pasada y no contacta lo que salga. Que una
+            # no se pueda avisar, o que falle una ejecución preparada, no deja a las demás con el alcance viejo.
+            unwarned = [meta["nombre"] for job_id, meta in mine
+                        if meta["estado"] in ACTIVE and not self._live_scope(job_id, scope)]
             # Lo preparado toma el alcance nuevo: se recalcula si ya se abrió; si no, se calculará
-            # al abrirlo y basta con su alcance en disco (inventory). Lo lanzado conserva su plan,
-            # pero su motor relee el alcance vivo antes de cada pasada: no contacta lo que salga.
-            for job_id, meta in self.jobs.items():
-                if owners.get(job_id) != audit_id:
+            # al abrirlo y basta con su alcance en disco (inventory).
+            for job_id, meta in mine:
+                if meta["estado"] != "preparada":
                     continue
-                if meta["estado"] == "preparada":
+                try:
                     if meta["grupos"] is None:
                         write_scope_files(self.directory(job_id), scope)
                     else:
                         self._replan(job_id)
-                elif meta["estado"] in ACTIVE:
-                    write_live_scope(self.directory(job_id), scope)
+                except Exception as exc:
+                    # No conecta con nadie y al lanzarla se vuelve a planificar (start): basta con
+                    # avisar y que su plan se recalcule al abrirla.
+                    print(f"Error del portal: no se pudo recalcular {job_id} con el alcance nuevo: {exc}", file=sys.stderr)
+                    meta["grupos"] = None
+            if unwarned:
+                raise Conflict("El alcance se guardó, pero no se pudo pasar a las capturas en marcha: "
+                               + ", ".join(unwarned) + ". Se les ha retirado el alcance anterior para que no "
+                               "contacten con nadie (detalle en la terminal del portal). Vuelve a guardar la ficha "
+                               "para que sigan; si se repite, detén esas capturas.")
             with closing(self.database()) as con:
                 return next(a for a in auditoria.audits(con) if a["id"] == audit_id)
+
+    def _live_scope(self, job_id, scope):
+        """Deja al motor de una captura lanzada el alcance vigente; devuelve si lo consiguió.
+
+        Si no se puede escribir, el alcance anterior ya no vale y se borra: sin un alcance legible, el
+        motor y su proxy no contactan con nadie (docs/CONTRATOS.md 0.3, regla 2). Si tampoco se puede
+        borrar, se pide al motor que pare.
+        """
+        directory = self.directory(job_id)
+        try:
+            write_live_scope(directory, scope)
+            return True
+        except Exception as exc:
+            print(f"Error del portal: no se pudo escribir el alcance vigente de {job_id}: {exc}", file=sys.stderr)
+        try:
+            (directory / LIVE_SCOPE).unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"Error del portal: tampoco se pudo retirar el alcance anterior de {job_id}: {exc}", file=sys.stderr)
+            self._request_stop(job_id)
+        return False
 
     def _manifest(self, meta):
         path = self.directory(meta["id"]) / "resultado" / report.MANIFEST
@@ -1811,18 +1844,26 @@ class PortalStore:
                 meta = self.jobs.get(job_id)
                 if meta is None or meta["estado"] != "en_cola":
                     continue
+                options = dict(meta["opciones"])
+                # El alcance de ahora, no el de cuando se encoló; dentro del bloqueo, para que un
+                # cambio de la ficha no se cruce. Si no se puede leer o escribir, el motor no se lanza:
+                # podría quedar en su carpeta el alcance de un cambio anterior, ya caducado.
+                try:
+                    with closing(self.database()) as con:
+                        scope = auditoria.scope(con, auditoria.audits_by_execution(con).get(job_id))
+                    written = self._live_scope(job_id, scope)
+                except Exception as exc:
+                    print(f"Error del portal: no se pudo leer el alcance vigente de {job_id}: {exc}", file=sys.stderr)
+                    written = False
+                if not written:
+                    error = ("No se pudo dejar al motor el alcance vigente de la ficha: la captura no se lanzó "
+                             "y no se contactó con nadie. Consulta la terminal del portal.")
+                    self._capture_state(job_id, "error", error)
+                    meta.update(estado="error", error=error, fin=now())
+                    continue
                 # Dentro del bloqueo: una parada pedida justo ahora no queda pisada.
                 self._capture_state(job_id, "en_curso")
                 meta["estado"] = "en_curso"
-                options = dict(meta["opciones"])
-                # El alcance de ahora, no el de cuando se encoló; dentro del bloqueo, para que un
-                # cambio de la ficha no se cruce. Si no se puede escribir, el motor no contacta a nadie.
-                try:
-                    with closing(self.database()) as con:
-                        audit_id = auditoria.audits_by_execution(con).get(job_id)
-                        write_live_scope(self.directory(job_id), auditoria.scope(con, audit_id))
-                except Exception as exc:
-                    print(f"Error del portal: no se pudo escribir el alcance vigente de {job_id}: {exc}", file=sys.stderr)
             directory = self.directory(job_id)
             command = [sys.executable, "-u", "-m", "dedalo", "capturar"]
             command += [str(p) for p in sorted((directory / "entradas").glob("nmap-*.txt"))]
