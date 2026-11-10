@@ -1787,12 +1787,16 @@ class PortalStore:
             alcance = auditoria.scope(con, audit_id)
         vivo = _AlcanceVivo(self, audit_id)
 
+        detenido = threading.Event()
+
         def parar():
-            if self.closing:
-                return True
-            with closing(self.database()) as con:
-                estado = auditoria.discovery_status(con, job_id)
-            return estado is None or estado["estado"] == "deteniendo"
+            if not self.closing:
+                with closing(self.database()) as con:
+                    estado = auditoria.discovery_status(con, job_id)
+                if estado is not None and estado["estado"] != "deteniendo":
+                    return False
+            detenido.set()
+            return True
 
         def avance(hechas, total):
             with self.lock:
@@ -1803,6 +1807,10 @@ class PortalStore:
             filas = descubrimiento.sweep(direcciones, modo, self.dns_dominio, scope=vivo, stop=parar, progress=avance)
             rows = [fila | {"modo": modo} for fila in filas]
             state, error = "completa", ""
+            if detenido.is_set():
+                # sweep no lanza al parar: devuelve lo consultado hasta ahí. A medias no sustituye al anterior.
+                state = "interrumpida"
+                error = "El portal se cerró antes de terminar." if self.closing else "Detenido desde el portal antes de terminar."
         except Exception as exc:
             print(f"Error del portal: no se pudo descubrir en {job_id}: {exc}", file=sys.stderr)
             rows, state = [], "error"
