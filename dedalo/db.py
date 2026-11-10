@@ -365,6 +365,14 @@ ALTER TABLE nueva_ejecucion RENAME TO ejecucion;
 CREATE INDEX ejecucion_auditoria ON ejecucion (auditoria_id);
 CREATE INDEX ejecucion_origen ON ejecucion (origen_id);
 """,
+    # Índices que faltaban en columnas hijas de claves foráneas. Sin índice, borrar una fila padre recorre
+    # entera la tabla hija: al borrar una captura, cada imagen (evidencia) recorría `captura` para poner
+    # su evidencia_id a NULL, y con miles de capturas el borrado tardaba minutos con el portal bloqueado.
+    10: """
+CREATE INDEX captura_evidencia ON captura (evidencia_id);
+CREATE INDEX deteccion_ejecucion ON deteccion (ejecucion_id);
+CREATE INDEX credencial_resultado_ejecucion ON credencial_resultado (ejecucion_id);
+""",
 }
 
 
