@@ -74,6 +74,17 @@ class DatabaseTests(unittest.TestCase):
             self.con.execute("INSERT INTO ejecucion (id, auditoria_id, tipo, nombre, estado, creada) "
                              "VALUES ('e3', 'a1', 'otro', 'x', 'preparada', '2026-09-28T00:00:00Z')")
 
+    def test_cada_clave_foranea_tiene_indice_en_su_columna_hija(self):
+        # Sin él, borrar una fila padre recorre entera la tabla hija (migración 10: borrar una captura
+        # recorría `captura` una vez por imagen).
+        sin_indice = []
+        for (table,) in self.con.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+            first_columns = {self.con.execute(f"PRAGMA index_info({index[1]})").fetchone()[2]
+                             for index in self.con.execute(f"PRAGMA index_list({table})").fetchall()}
+            sin_indice += [f"{table}.{key[3]}" for key in self.con.execute(f"PRAGMA foreign_key_list({table})")
+                           if key[3] not in first_columns]
+        self.assertEqual(sin_indice, [])
+
     def test_reopening_keeps_data_and_does_not_migrate_again(self):
         self.audit()
         self.con.close()
