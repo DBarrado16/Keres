@@ -784,6 +784,45 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(self.request("/api/jobs/" + "a"*32)[0], 404)
         self.assertEqual(self.request("/api/jobs/" + job["id"] + "/image/-1/0")[0], 404)
 
+    def test_the_images_of_a_subnet_are_served_without_reading_everything_again(self):
+        # Una página de la galería pide decenas de imágenes de la misma subred.
+        job = self.create()
+        root = self.store.directory(job["id"]) / "resultado"
+        group = self.store.jobs[job["id"]]["grupos"][0]  # 10.10.5.10, puertos 80 y 443
+        directory = root / group["carpeta"]
+        fake_database(directory, [group["objetivos"][0]["url"]])
+        report.collect_group(root, group)
+        report.write_index(root, {"version": 1, "grupos": [group]})
+        route = "/api/jobs/" + job["id"] + "/image/0/"
+        with patch("dedalo.web.gowitness.read_results", wraps=gowitness.read_results) as read, \
+             patch("dedalo.web.report.load_manifest", wraps=report.load_manifest) as load:
+            for _ in range(3):
+                self.assertEqual(self.request(route + "0"), (200, b"test-image"))
+            self.assertEqual(self.request(route + "1")[0], 404)  # el 443 aún no tiene captura
+            self.assertEqual((read.call_count, load.call_count), (1, 1))
+            # Llega la captura que faltaba: la base de la subred cambia y se vuelve a leer.
+            (directory / gowitness.DB_NAME).unlink()
+            fake_database(directory, [target["url"] for target in group["objetivos"]])
+            self.assertEqual(self.request(route + "1")[0], 200)
+            self.assertEqual(read.call_count, 2)
+            # Y un manifiesto nuevo también se vuelve a leer.
+            report.write_index(root, {"version": 1, "grupos": []})
+            self.assertEqual(self.request(route + "0")[0], 404)
+            self.assertEqual(load.call_count, 3)
+            # Una subred que aún se está capturando se lee cada vez: sus imágenes van llegando.
+            report.write_index(root, {"version": 1, "grupos": [group | {"estado": "en_curso"}]})
+            before = read.call_count
+            for _ in range(2):
+                self.assertEqual(self.request(route + "0")[0], 200)
+            self.assertEqual(read.call_count, before + 2)
+        # Una imagen vacía o que ya no está en disco deja de servirse aunque nada más haya cambiado.
+        report.write_index(root, {"version": 1, "grupos": [group]})
+        self.assertEqual(self.request(route + "0")[0], 200)
+        (directory / "capturas" / "shot-0.png").write_bytes(b"")
+        self.assertEqual(self.request(route + "0")[0], 404)
+        (directory / "capturas" / "shot-0.png").unlink()
+        self.assertEqual(self.request(route + "0")[0], 404)
+
     def test_target_captured_with_the_other_scheme_is_shown_served_and_not_duplicated(self):
         job = self.create()
         meta = self.store.jobs[job["id"]]

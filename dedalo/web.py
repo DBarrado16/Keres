@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import closing
-import copy
 import csv
 from datetime import datetime, timezone
 import errno
@@ -82,6 +81,23 @@ def write_live_scope(directory, scope):
     temporary.write_text(json.dumps({"incluir": [str(n) for n in scope.include],
                                      "excluir": [str(n) for n in scope.exclude]}), encoding="utf-8")
     report.replace(temporary, directory / LIVE_SCOPE)
+
+
+# Subredes cuya galería se recuerda a la vez (PortalStore._group): las que se están mirando.
+GALLERY_GROUPS = 8
+
+
+def _signature(*paths):
+    """Fecha y tamaño de cada fichero (None si no está): cambia cuando cambia alguno."""
+    marks = []
+    for path in paths:
+        try:
+            state = os.stat(path)
+            # st_ino: un fichero reemplazado con el mismo tamaño y la misma fecha es otro.
+            marks.append((state.st_mtime_ns, state.st_size, state.st_ino))
+        except OSError:
+            marks.append(None)
+    return tuple(marks)
 
 
 def text_field(value, label, maximum):
@@ -202,6 +218,8 @@ class PortalStore:
         self.vuln_progress = {}
         # Una sola actualización de la base NVD a la vez (la del arranque y la de un cruce no se pisan).
         self.nvd_lock = threading.Lock()
+        # Lo último leído para la galería de cada subred, con las marcas de sus ficheros (_group).
+        self.gallery, self.gallery_lock = {}, threading.Lock()
         # Carpetas antiguas que no se pudieron pasar a la base en este arranque; el
         # portal las muestra (/api/bootstrap) porque no aparecen en el historial.
         self.migration_failures = []
@@ -1917,15 +1935,41 @@ class PortalStore:
         return {"eliminada": job_id}
 
     def _group(self, job_id, group_index):
-        """Subred del manifiesto, su carpeta y sus capturas válidas."""
+        """Subred del manifiesto, su carpeta y sus capturas válidas. Lo devuelto no se modifica.
+
+        Una página de la galería pide decenas de imágenes de la misma subred: leer el manifiesto
+        y comprobar todas sus capturas en cada petición tardaba cientos de milisegundos por imagen
+        en una ejecución grande. Lo leído vale mientras no cambien el manifiesto ni la base de esa
+        subred (tampoco su -wal, donde gowitness escribe mientras captura).
+        """
         with self.lock:
-            meta = copy.deepcopy(self._meta(job_id))
-        manifest = self._manifest(meta)
-        if not manifest or not 0 <= group_index < len(manifest["grupos"]):
-            raise FileNotFoundError("Captura no disponible")
-        group = manifest["grupos"][group_index]
-        directory = report.inside(self.directory(job_id) / "resultado", group["carpeta"])
-        return group, directory, gowitness.read_results(directory / gowitness.DB_NAME)
+            self._meta(job_id)  # la ejecución existe
+        result = self.directory(job_id) / "resultado"
+        key = (job_id, group_index)
+        with self.gallery_lock:
+            cached = self.gallery.get(key)
+            if cached is not None:
+                database = cached[1][1] / gowitness.DB_NAME
+                if cached[0] == _signature(result / report.MANIFEST, database, str(database) + "-wal"):
+                    return cached[1]
+            # Las marcas se toman antes de leer: si un fichero cambia entretanto, la siguiente petición relee.
+            marks = _signature(result / report.MANIFEST)
+            manifest = self._manifest({"id": job_id})
+            if not manifest or not 0 <= group_index < len(manifest["grupos"]):
+                raise FileNotFoundError("Captura no disponible")
+            group = manifest["grupos"][group_index]
+            directory = report.inside(result, group["carpeta"])
+            database = directory / gowitness.DB_NAME
+            marks += _signature(database, str(database) + "-wal")
+            value = group, directory, gowitness.read_results(database)
+            self.gallery.pop(key, None)
+            # Una subred que aún se está capturando no se recuerda: una imagen puede llegar al disco
+            # sin que cambien ni la base ni el manifiesto, y quedaría fuera hasta el siguiente cambio.
+            if group.get("estado") != "en_curso":
+                self.gallery[key] = (marks, value)
+                while len(self.gallery) > GALLERY_GROUPS:
+                    del self.gallery[next(iter(self.gallery))]  # la más antigua
+            return value
 
     @staticmethod
     def _shot(directory, found, target):
@@ -1935,6 +1979,13 @@ class PortalStore:
         path = gowitness.screenshot_path(directory, row["filename"])
         if path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
             raise ValueError("Formato de imagen no permitido")
+        # `found` puede venir de una lectura anterior (_group): la imagen tiene que seguir en disco y con contenido.
+        try:
+            empty = not path.stat().st_size
+        except OSError:
+            empty = True
+        if empty:
+            raise FileNotFoundError("Captura no disponible")
         return path, row
 
     def image(self, job_id, group_index, target_index):
@@ -1970,10 +2021,10 @@ class PortalStore:
 
     def logs(self, job_id):
         with self.lock:
-            meta = copy.deepcopy(self._meta(job_id))
+            self._meta(job_id)  # la ejecución existe
         directory = self.directory(job_id)
         paths = [directory / "proceso.log"]
-        manifest = self._manifest(meta)
+        manifest = self._manifest({"id": job_id})
         if manifest:
             paths += [report.inside(directory / "resultado", g["carpeta"]) / name
                       for g in manifest["grupos"] if g["estado"] in ("en_curso", "parcial", "error", "interrumpido")
