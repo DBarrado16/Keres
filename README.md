@@ -10,7 +10,7 @@ El selector de la esquina superior derecha alterna entre modo claro y oscuro. Re
 
 La interfaz utiliza la paleta de SilentForce: negro, gris y rojo, con adaptación al modo claro. El diseño prioriza las capturas, con IP y puerto encima de cada imagen y agrupación por subred. Las decisiones visuales y la aplicación de `avoid-ai-design` están documentadas en `DESIGN.md` y `design/AUDIT.md`.
 
-Acepta XML (`-oX`), grepable (`-oG`) y salida normal (`-oN`), detectados por el contenido. No ejecuta nmap ni expande los CIDR a nuevas IP: los rangos sirven para clasificar las IP de los ficheros. El navegador sí sigue redirecciones y carga los recursos de cada página.
+Acepta XML (`-oX`), grepable (`-oG`) y salida normal (`-oN`), detectados por el contenido. Al importar no ejecuta nmap ni expande los CIDR a nuevas IP: los rangos sirven para clasificar las IP de los ficheros. Lanzar Nmap es opcional y solo se hace desde el portal, a petición (ver «Escaneo con Nmap»). El navegador sí sigue redirecciones y carga los recursos de cada página.
 
 ## Requisitos
 
@@ -30,7 +30,7 @@ Ejecutar los comandos desde la carpeta del proyecto. En Kali usar `python3` en l
 
 ## Instalación desde cero
 
-No hace falta entorno virtual ni `pip install`: Dedalo solo usa la librería estándar de Python. gowitness no es un paquete de Python, sino un ejecutable independiente que Dedalo lanza como proceso externo. Nmap todavía no es necesario, porque el portal lee archivos de Nmap ya generados.
+No hace falta entorno virtual ni `pip install`: Dedalo solo usa la librería estándar de Python. gowitness no es un paquete de Python, sino un ejecutable independiente que Dedalo lanza como proceso externo. Nmap es opcional: el portal lee archivos de Nmap ya generados y solo lo necesita para el botón «Escanear con Nmap».
 
 ### Windows
 
@@ -88,7 +88,7 @@ Junto a las pestañas Activos, Capturas y Objetivos web hay dos botones que desc
 - **Exportar hosts**: todos los puertos abiertos TCP y UDP. En Activos aplica todos los filtros; en las demás pestañas, solo rango y subred.
 - **Exportar hosts (web)**: solo los objetivos web de la ejecución (80/443 y los puertos añadidos en las opciones), con los filtros de la pestaña; en Capturas, por ejemplo, **Resultado → Sin captura** exporta solo los que fallaron. **Inventario CSV** y **Inventario JSON** descargan el inventario completo de la ejecución, independientemente de los filtros. Los enlaces de captura permiten abrir la imagen del servicio cuando está disponible.
 
-El portal recibe archivos y **lanza las capturas**, no ejecuta un nuevo escaneo nmap. Las conexiones salen del equipo donde corre el servidor. Cerrar la pestaña no detiene las capturas.
+Subir archivos y **lanzar las capturas** no ejecuta ningún escaneo nmap: eso solo lo hace el botón «Escanear con Nmap» (ver «Escaneo con Nmap»). Las conexiones salen del equipo donde corre el servidor. Cerrar la pestaña no detiene las capturas.
 
 **Detener tras esta subred** conserva las capturas y evita iniciar nuevos grupos. No mata a la fuerza el navegador de la subred activa; el tiempo de espera depende de sus objetivos y timeout. Un trabajo todavía en cola se cancela inmediatamente.
 
@@ -131,7 +131,7 @@ Los resultados anteriores de consola siguen accesibles con `ver`; no se importan
 
 ## Inventario de activos y servicios
 
-Cada Nmap subido se registra en la base `portal_datos/dedalo.sqlite3` (modelo en `docs/MODELO_DATOS.md`): una ejecución de importación, cada IP como activo, cada puerto como servicio, lo que describe ese Nmap como observación y el archivo original como evidencia con su SHA-256. Una misma IP aparece una sola vez aunque la traigan varias subidas, y cada subida conserva su propia descripción. Mientras el portal no permita elegir auditoría, todo se guarda en la auditoría «Importadas».
+Cada Nmap subido se registra en la base `portal_datos/dedalo.sqlite3` (modelo en `docs/MODELO_DATOS.md`): una ejecución de importación, cada IP como activo, cada puerto como servicio, lo que describe ese Nmap como observación y el archivo original como evidencia con su SHA-256. Una misma IP aparece una sola vez aunque la traigan varias subidas, y cada subida conserva su propia descripción. Cada subida se guarda en la ficha de cliente elegida; lo que llegue sin ficha va a la auditoría «Importadas».
 
 Los hosts sin puertos web y los hosts activos sin puertos abiertos también se conservan. Las ejecuciones anteriores a la base se importan automáticamente la primera vez que se consulta su inventario, usando sus copias guardadas de Nmap; si faltan esas entradas se muestra el error y siguen disponibles las capturas. Los `inventario.json` que hubieran quedado de versiones anteriores ya no se usan. Borrar una ejecución también elimina sus datos de la base y los activos que solo ella había visto.
 
