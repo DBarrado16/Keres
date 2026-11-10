@@ -775,13 +775,15 @@ class PortalStore:
                     # avisar y que su plan se recalcule al abrirla.
                     print(f"Error del portal: no se pudo recalcular {job_id} con el alcance nuevo: {exc}", file=sys.stderr)
                     meta["grupos"] = None
-            if unwarned:
-                raise Conflict("El alcance se guardó, pero no se pudo pasar a las capturas en marcha: "
-                               + ", ".join(unwarned) + ". Se les ha retirado el alcance anterior para que no "
-                               "contacten con nadie (detalle en la terminal del portal). Vuelve a guardar la ficha "
-                               "para que sigan; si se repite, detén esas capturas.")
             with closing(self.database()) as con:
-                return next(a for a in auditoria.audits(con) if a["id"] == audit_id)
+                saved = next(a for a in auditoria.audits(con) if a["id"] == audit_id)
+            if unwarned:
+                # La ficha está guardada: es un aviso junto a ella, no un error (como en delete()).
+                saved["aviso"] = ("El alcance se guardó, pero no se pudo pasar a las capturas en marcha: "
+                                  + ", ".join(unwarned) + ". Se les ha retirado el alcance anterior para que no "
+                                  "contacten con nadie (detalle en la terminal del portal). Vuelve a guardar la "
+                                  "ficha para que sigan; si se repite, detén esas capturas.")
+            return saved
 
     def _live_scope(self, job_id, scope):
         """Deja al motor de una captura lanzada el alcance vigente; devuelve si lo consiguió.

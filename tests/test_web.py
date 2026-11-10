@@ -1816,8 +1816,11 @@ class PortalTests(unittest.TestCase):
         job = self.create()
         seen = self.exclude_while_capturing(job["id"], patch("dedalo.web.write_live_scope", side_effect=OSError("disco lleno")))
         status, content = seen["respuesta"]
-        self.assertEqual(status, 409, content)
-        self.assertIn("Prueba de portal", json.loads(content)["error"])
+        # La ficha sí se guardó: llega con ella un aviso que nombra la captura, no un error.
+        self.assertEqual(status, 200, content)
+        saved = json.loads(content)
+        self.assertEqual(saved["excluir"], [{"cidr": "10.10.6.20/32", "motivo": ""}])
+        self.assertIn("Prueba de portal", saved["aviso"])
         with closing(self.store.database()) as con:
             self.assertEqual(auditoria.scope(con, self.audit["id"]).status("10.10.6.20"), "excluida")
         self.assertEqual(seen["motor"], [])
@@ -1848,6 +1851,7 @@ class PortalTests(unittest.TestCase):
         shutil.rmtree(self.store.directory(broken["id"]))  # preparada y sin carpeta: su recálculo falla
         seen = self.exclude_while_capturing(job["id"], nullcontext())  # sin más fallo que el de esa ejecución
         self.assertEqual(seen["respuesta"][0], 200, seen["respuesta"][1])
+        self.assertNotIn("aviso", json.loads(seen["respuesta"][1]))  # la captura en marcha sí se avisó
         self.assertEqual(seen["motor"], [])
         live = json.loads((self.store.directory(job["id"]) / web.LIVE_SCOPE).read_text(encoding="utf-8"))
         self.assertEqual(live["excluir"], ["10.10.6.20/32"])
