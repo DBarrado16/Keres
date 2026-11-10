@@ -807,7 +807,8 @@ $("audit-form").addEventListener("submit", async event => {
   $("audit-error").hidden = true;
   try {
     const body = {nombre: $("audit-name").value, incluir: $("audit-include").value, excluir: $("audit-exclude").value};
-    const saved = await request(editingAudit ? "/api/audits/" + editingAudit.id : "/api/audits", body);
+    // La ficha puede llegar guardada y con un aviso: alguna captura en marcha no recibió el alcance nuevo.
+    const {aviso, ...saved} = await request(editingAudit ? "/api/audits/" + editingAudit.id : "/api/audits", body);
     audits = [saved, ...audits.filter(audit => audit.id !== saved.id)];
     const switched = saved.id !== currentAudit;
     setAudit(saved.id);
@@ -815,7 +816,8 @@ $("audit-form").addEventListener("submit", async event => {
     $("audit-dialog").close();
     if (switched) clearSelection();
     else if (currentId) await loadInventory(currentId, viewVersion);  // el alcance cambia las etiquetas
-    notice(editingAudit ? "Ficha guardada. Las capturas sin lanzar se han recalculado con el alcance nuevo." : "");
+    // notice() escribe con textContent: el aviso del portal nunca entra como HTML.
+    notice(aviso || (editingAudit ? "Ficha guardada. Las capturas sin lanzar se han recalculado con el alcance nuevo." : ""));
     await poll();
     if (resumeUpload) { resumeUpload = false; openUpload(); }
   } catch (error) { $("audit-error").hidden = false; $("audit-error").textContent = error.message; }

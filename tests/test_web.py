@@ -1,5 +1,5 @@
 import argparse
-from contextlib import closing, redirect_stderr, redirect_stdout
+from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
 import csv
 from datetime import datetime, timezone
 import hashlib
@@ -1829,6 +1829,84 @@ class PortalTests(unittest.TestCase):
             self.assertTrue(done.wait(5))
         self.assertEqual(seen["al_lanzar"], {"incluir": ["10.10.0.0/17"], "excluir": []})
         self.assertEqual(seen["despues"], {"incluir": ["10.10.0.0/17"], "excluir": ["10.10.6.20/32"]})
+
+    def exclude_while_capturing(self, job_id, during):
+        """Lanza la captura y, con su motor ya en marcha, excluye 10.10.6.20 de la ficha; devuelve lo que vio el motor."""
+        seen, done = {}, threading.Event()
+        def run(command, **kwargs):
+            live = Path(command[command.index("--alcance-vivo") + 1])
+            with during, redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                seen["respuesta"] = self.request("/api/audits/" + self.audit["id"],
+                                                 {"nombre": "Cliente de prueba", "incluir": "10.10.0.0/17", "excluir": "10.10.6.20"})
+                # Lo que el motor capturaría en su siguiente pasada con el alcance vivo que le queda.
+                seen["motor"] = cli.in_live_scope(str(live), ["http://10.10.6.20:80/"])
+            done.set()
+            class Result:
+                returncode = 0
+            return Result()
+        with patch("dedalo.web.gowitness.find_gowitness", return_value="fake"), patch("dedalo.web.gowitness.find_chrome", return_value="fake"), \
+             patch("dedalo.web.subprocess.run", side_effect=run):
+            self.assertEqual(self.request("/api/jobs/" + job_id + "/start", {})[0], 202)
+            self.assertTrue(done.wait(5))
+        return seen
+
+    def test_a_capture_in_progress_stops_contacting_if_its_live_scope_cannot_be_written(self):
+        # Regla 0.3.2: la exclusión ya está en la base; el motor no puede seguir con el alcance anterior.
+        job = self.create()
+        seen = self.exclude_while_capturing(job["id"], patch("dedalo.web.write_live_scope", side_effect=OSError("disco lleno")))
+        status, content = seen["respuesta"]
+        # La ficha sí se guardó: llega con ella un aviso que nombra la captura, no un error.
+        self.assertEqual(status, 200, content)
+        saved = json.loads(content)
+        self.assertEqual(saved["excluir"], [{"cidr": "10.10.6.20/32", "motivo": ""}])
+        self.assertIn("Prueba de portal", saved["aviso"])
+        with closing(self.store.database()) as con:
+            self.assertEqual(auditoria.scope(con, self.audit["id"]).status("10.10.6.20"), "excluida")
+        self.assertEqual(seen["motor"], [])
+        self.assertFalse((self.store.directory(job["id"]) / web.LIVE_SCOPE).exists())
+
+    def test_removing_a_stale_live_scope_insists_while_the_engine_is_reading_it(self):
+        # En Windows no se puede borrar un fichero abierto por otro proceso; la lectura del motor es breve.
+        job = self.create()
+        directory = self.store.directory(job["id"])
+        with closing(self.store.database()) as con:
+            scope = auditoria.scope(con, self.audit["id"])
+        web.write_live_scope(directory, scope)
+        unlink, attempts = Path.unlink, []
+        def busy_twice(path, missing_ok=False):
+            attempts.append(path.name)
+            if len(attempts) <= 2:
+                raise PermissionError("en uso por otro proceso")
+            unlink(path, missing_ok=missing_ok)
+        with patch("dedalo.web.write_live_scope", side_effect=OSError("disco lleno")), \
+             patch.object(Path, "unlink", busy_twice), redirect_stderr(io.StringIO()):
+            self.assertFalse(self.store._live_scope(job["id"], scope))
+        self.assertEqual(attempts, [web.LIVE_SCOPE] * 3)
+        self.assertFalse((directory / web.LIVE_SCOPE).exists())
+        self.assertFalse((directory / "parar").exists())  # se retiró: no hizo falta pedir la parada
+
+    def test_a_prepared_run_that_cannot_be_replanned_does_not_keep_the_scope_from_a_running_capture(self):
+        broken, job = self.create(), self.create()
+        shutil.rmtree(self.store.directory(broken["id"]))  # preparada y sin carpeta: su recálculo falla
+        seen = self.exclude_while_capturing(job["id"], nullcontext())  # sin más fallo que el de esa ejecución
+        self.assertEqual(seen["respuesta"][0], 200, seen["respuesta"][1])
+        self.assertNotIn("aviso", json.loads(seen["respuesta"][1]))  # la captura en marcha sí se avisó
+        self.assertEqual(seen["motor"], [])
+        live = json.loads((self.store.directory(job["id"]) / web.LIVE_SCOPE).read_text(encoding="utf-8"))
+        self.assertEqual(live["excluir"], ["10.10.6.20/32"])
+
+    def test_a_queued_capture_is_not_launched_if_its_live_scope_cannot_be_written(self):
+        job = self.create()
+        with patch("dedalo.web.gowitness.find_gowitness", return_value="fake"), patch("dedalo.web.gowitness.find_chrome", return_value="fake"), \
+             patch("dedalo.web.subprocess.run") as run, redirect_stderr(io.StringIO()), \
+             patch("dedalo.web.write_live_scope", side_effect=OSError("disco lleno")):
+            self.assertEqual(self.request("/api/jobs/" + job["id"] + "/start", {})[0], 202)
+            self.until(lambda: self.store.detail(job["id"])["estado"] not in ("en_cola", "en_curso"))
+            run.assert_not_called()
+        detail = self.store.detail(job["id"])
+        self.assertEqual(detail["estado"], "error")
+        self.assertIn("alcance vigente", detail["error"])
+        self.assertEqual(self.stored_capture(job["id"])["estado"], "error")
 
     def test_capture_command_enforces_scope(self):
         job = self.create()
