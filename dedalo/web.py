@@ -1963,9 +1963,12 @@ class PortalStore:
             marks += _signature(database, str(database) + "-wal")
             value = group, directory, gowitness.read_results(database)
             self.gallery.pop(key, None)
-            self.gallery[key] = (marks, value)
-            while len(self.gallery) > GALLERY_GROUPS:
-                del self.gallery[next(iter(self.gallery))]  # la más antigua
+            # Una subred que aún se está capturando no se recuerda: una imagen puede llegar al disco
+            # sin que cambien ni la base ni el manifiesto, y quedaría fuera hasta el siguiente cambio.
+            if group.get("estado") != "en_curso":
+                self.gallery[key] = (marks, value)
+                while len(self.gallery) > GALLERY_GROUPS:
+                    del self.gallery[next(iter(self.gallery))]  # la más antigua
             return value
 
     @staticmethod
@@ -1976,7 +1979,12 @@ class PortalStore:
         path = gowitness.screenshot_path(directory, row["filename"])
         if path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
             raise ValueError("Formato de imagen no permitido")
-        if not path.is_file():  # `found` puede venir de una lectura anterior (_group)
+        # `found` puede venir de una lectura anterior (_group): la imagen tiene que seguir en disco y con contenido.
+        try:
+            empty = not path.stat().st_size
+        except OSError:
+            empty = True
+        if empty:
             raise FileNotFoundError("Captura no disponible")
         return path, row
 

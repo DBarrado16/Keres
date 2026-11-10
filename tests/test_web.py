@@ -809,9 +809,17 @@ class PortalTests(unittest.TestCase):
             report.write_index(root, {"version": 1, "grupos": []})
             self.assertEqual(self.request(route + "0")[0], 404)
             self.assertEqual(load.call_count, 3)
-        # Una imagen que ya no está en disco deja de servirse aunque nada más haya cambiado.
+            # Una subred que aún se está capturando se lee cada vez: sus imágenes van llegando.
+            report.write_index(root, {"version": 1, "grupos": [group | {"estado": "en_curso"}]})
+            before = read.call_count
+            for _ in range(2):
+                self.assertEqual(self.request(route + "0")[0], 200)
+            self.assertEqual(read.call_count, before + 2)
+        # Una imagen vacía o que ya no está en disco deja de servirse aunque nada más haya cambiado.
         report.write_index(root, {"version": 1, "grupos": [group]})
         self.assertEqual(self.request(route + "0")[0], 200)
+        (directory / "capturas" / "shot-0.png").write_bytes(b"")
+        self.assertEqual(self.request(route + "0")[0], 404)
         (directory / "capturas" / "shot-0.png").unlink()
         self.assertEqual(self.request(route + "0")[0], 404)
 
