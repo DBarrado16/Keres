@@ -613,6 +613,20 @@ class ActualizarFuentesTests(unittest.TestCase):
             exploits.actualizar_fuentes(self.destino, False, log=lambda *_: None)
             self.assertEqual(len(s.peticiones), 2)
 
+    def test_un_fichero_fechado_un_instante_por_delante_del_reloj_no_se_vuelve_a_bajar(self):
+        # El sistema no fecha los ficheros con el reloj de time.time(): en Windows, uno recién bajado puede
+        # salir fechado un instante por delante, y no por eso está caducado.
+        with _Servidor(self._rutas()) as s, self._parchear(s):
+            exploits.actualizar_fuentes(self.destino, False, log=lambda *_: None)
+            for fichero in (self.kev, self.edb):
+                os.utime(fichero, (time.time() + 0.5,) * 2)
+            exploits.actualizar_fuentes(self.destino, False, log=lambda *_: None)
+            self.assertEqual(len(s.peticiones), 2)
+            # Una fecha futura de verdad sigue sin valer: ese fichero se vuelve a bajar.
+            os.utime(self.kev, (time.time() + 3600,) * 2)
+            exploits.actualizar_fuentes(self.destino, False, log=lambda *_: None)
+            self.assertEqual(s.rutas_pedidas()[2:], ["/kev.json"])
+
     def test_un_fichero_vencido_se_vuelve_a_bajar_y_solo_ese(self):
         with _Servidor(self._rutas()) as s, self._parchear(s):
             exploits.actualizar_fuentes(self.destino, False, log=lambda *_: None)
