@@ -793,7 +793,8 @@ class ManifestWriteTests(unittest.TestCase):
             prefixed = lambda self, strict=False: Path("\\\\?\\" + str(real(self))) if self.name == "b_24" else real(self)
             with patch.object(Path, "resolve", prefixed):
                 self.assertEqual(report.inside(root, "a_17/b_24"), real(root) / "a_17" / "b_24")
-                for evil in ("../b_24", "\\\\?\\C:\\b_24"):
+                # La ruta con prefijo solo es una fuga en Windows: en POSIX `\` es un carácter más del nombre.
+                for evil in ["../b_24"] + (["\\\\?\\C:\\b_24"] if os.name == "nt" else []):
                     with self.subTest(evil=evil), self.assertRaises(ValueError):
                         report.inside(root, evil)
 
