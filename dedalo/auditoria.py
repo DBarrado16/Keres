@@ -731,14 +731,15 @@ def finish_discovery(con, disc_id: str, rows: list[dict]) -> None:
 
 
 def discovery_results(con, import_id: str) -> list[dict]:
-    """Lo que encontró el descubrimiento de una importación; solo activos en el alcance vigente."""
-    disc = _derived(con, import_id, "descubrimiento")
-    if disc is None:
-        return []
+    """Lo que encontró el último descubrimiento completo de una importación; solo activos en el alcance vigente.
+
+    Solo el completo guarda observaciones (finish_discovery), así que uno posterior a medias no lo tapa.
+    """
+    suyas = "o.ejecucion_id IN (SELECT id FROM ejecucion WHERE origen_id = ? AND tipo = 'descubrimiento')"
     nombres = con.execute("SELECT a.ip, o.nombres AS dato FROM observacion_activo o "
-                          "JOIN activo a ON a.id = o.activo_id WHERE o.ejecucion_id = ?", (disc["id"],)).fetchall()
+                          "JOIN activo a ON a.id = o.activo_id WHERE " + suyas, (import_id,)).fetchall()
     servidores = con.execute("SELECT a.ip, o.detalle FROM observacion o JOIN servicio s ON s.id = o.servicio_id "
-                             "JOIN activo a ON a.id = s.activo_id WHERE o.ejecucion_id = ?", (disc["id"],)).fetchall()
+                             "JOIN activo a ON a.id = s.activo_id WHERE " + suyas, (import_id,)).fetchall()
     filas = [{"ip": r["ip"], "modo": "nombres", "nombre": (nn[0] if (nn := json.loads(r["dato"])) else ""), "detalle": ""}
              for r in nombres]
     filas += [{"ip": r["ip"], "modo": "servidores", "nombre": "", "detalle": r["detalle"]} for r in servidores]

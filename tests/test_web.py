@@ -467,6 +467,28 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(detail["descubrimiento"]["estado"], "error")
         self.assertIn("Dominio", detail["descubrimiento"]["error"])  # el mensaje de sweep, no un genérico
 
+    def test_a_stopped_discovery_is_not_saved_as_complete(self):
+        job = self.create()
+        started, release = threading.Event(), threading.Event()
+        release.set()  # el primer descubrimiento termina sin esperar
+        def sweep(addresses, mode, domain="", *, scope=None, timeout=2.0, delay=0.0, workers=4, stop=None, progress=None):
+            started.set(); release.wait(10)
+            # Como el sweep real: lo que no se consultó por la parada no aparece.
+            return [] if stop() else [{"ip": a, "encontrado": True, "nombre": "host", "detalle": "", "error": ""} for a in addresses]
+        with patch("dedalo.web.descubrimiento.sweep", side_effect=sweep), \
+                patch("dedalo.web.descubrimiento.expand", return_value=["10.10.0.1", "10.10.0.2"]):
+            self.assertEqual(self.request("/api/jobs/" + job["id"] + "/descubrir", {"modo": "nombres"})[0], 202)
+            self.assertEqual(self.settled_discovery(job["id"])["descubrimiento"]["estado"], "completa")
+            started.clear(); release.clear()
+            self.assertEqual(self.request("/api/jobs/" + job["id"] + "/descubrir", {"modo": "nombres"})[0], 202)
+            started.wait(10)
+            self.assertEqual(self.request("/api/jobs/" + job["id"] + "/detener-descubrimiento", {})[0], 200)
+            release.set()
+            detail = self.settled_discovery(job["id"])
+        # A medias no es «completa» ni sustituye al anterior, que se sigue viendo (docs/CONTRATOS.md 0.4).
+        self.assertEqual(detail["descubrimiento"]["estado"], "interrumpida")
+        self.assertEqual(sorted(r["ip"] for r in detail["descubrimiento_resultados"]), ["10.10.0.1", "10.10.0.2"])
+
     def catalogo_temporal(self):
         tmp = Path(self.temp.name) / "credenciales.json"
         tmp.write_bytes(web.catalogo.RUTA.read_bytes())  # copia de la semilla: los tests NO tocan el real
