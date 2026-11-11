@@ -2479,7 +2479,7 @@ class SinInternetTests(unittest.TestCase):
     def test_the_portal_updates_the_nvd_base_in_the_background_only_once_it_is_listening(self):
         args = cli.build_parser().parse_args(["web", "--datos", "datos"])
         with patch("dedalo.web.ensure_gowitness"), patch("dedalo.web.PortalStore") as store, \
-                patch("dedalo.web.PortalServer", side_effect=OSError(98, "en uso")), self.assertRaises(OSError):
+                patch("dedalo.web.PortalServer", side_effect=OSError("no se pudo enlazar")), self.assertRaises(OSError):
             web.serve_portal(args)
         store.return_value.actualizar_nvd_en_segundo_plano.assert_not_called()  # sin puerto, no descarga nada
         server = MagicMock()
@@ -2489,6 +2489,32 @@ class SinInternetTests(unittest.TestCase):
                 patch("dedalo.web.PortalServer", return_value=server), redirect_stdout(io.StringIO()):
             web.serve_portal(args)
         store.return_value.actualizar_nvd_en_segundo_plano.assert_called_once_with()
+
+    def test_without_arguments_the_command_starts_the_portal_and_opens_it(self):
+        with patch("dedalo.web.serve_portal", return_value=0) as serve:
+            self.assertEqual(cli.main([]), 0)
+        args = serve.call_args.args[0]
+        self.assertEqual((args.command, args.abrir, args.arrancar_ollama), ("web", True, True))
+
+    def test_in_wsl_the_portal_opens_in_the_windows_browser_without_a_shell(self):
+        url = "http://127.0.0.1:8787"
+        with tempfile.TemporaryDirectory() as temporary:
+            explorador = Path(temporary) / "explorer.exe"
+            explorador.touch()
+            with patch("dedalo.web.platform.uname", return_value=MagicMock(release="6.6.87.2-microsoft-standard-WSL2")), \
+                    patch("dedalo.web.EXPLORADOR_WSL", explorador), patch("dedalo.web.subprocess.run") as run, \
+                    patch("dedalo.web.webbrowser.open") as navegador:
+                web.abrir_navegador(url)
+            self.assertEqual(run.call_args.args[0], [str(explorador), url])
+            self.assertFalse(run.call_args.kwargs.get("shell"))
+            navegador.assert_not_called()
+            # Fuera de WSL, el navegador del propio sistema.
+            with patch("dedalo.web.platform.uname", return_value=MagicMock(release="6.12.0-kali-amd64")), \
+                    patch("dedalo.web.EXPLORADOR_WSL", explorador), patch("dedalo.web.subprocess.run") as run, \
+                    patch("dedalo.web.webbrowser.open") as navegador:
+                web.abrir_navegador(url)
+            run.assert_not_called()
+            navegador.assert_called_once_with(url)
 
 
 class StopTests(unittest.TestCase):

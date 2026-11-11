@@ -432,7 +432,10 @@ def install(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     command = build_parser()
-    args = command.parse_args(argv)
+    if argv is None:
+        argv = sys.argv[1:]
+    # Sin argumentos, lo mismo que el doble clic en iniciar_portal.cmd: el portal, abierto y con Ollama.
+    args = command.parse_args(argv or ["web", "--abrir", "--arrancar-ollama"])
     try:
         if args.command == "web":
             from .web import serve_portal

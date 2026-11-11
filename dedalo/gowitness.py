@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import sys
 from urllib.parse import urlsplit, urlunsplit
 import urllib.request
 
@@ -125,14 +126,21 @@ def install_gowitness(destination: str | Path | None = None, log=print) -> str:
     url = RELEASE_URL.format(version=VERSION, name=name)
     log(f"Descargando gowitness {VERSION} ({name}) desde GitHub...")
     digest, size = hashlib.sha256(), 0
+    terminal = sys.stdout.isatty()  # el avance, solo en una terminal: en un registro serían decenas de líneas
     try:
         with urllib.request.urlopen(url, timeout=60) as response, partial.open("wb") as output:
+            total = int(response.headers.get("Content-Length") or 0) if terminal else 0
             while chunk := response.read(1 << 20):
                 size += len(chunk)
                 if size > MAX_DOWNLOAD:
                     raise ValueError("La descarga de gowitness es mayor de lo esperado; se descarta.")
                 digest.update(chunk)
                 output.write(chunk)
+                if terminal:
+                    hecho = f"{size >> 20} MB de {total >> 20} MB ({size * 100 // total} %)" if total else f"{size >> 20} MB"
+                    print(f"\r  {hecho}", end="", flush=True)
+        if terminal:
+            print(flush=True)
         if digest.hexdigest() != expected:
             raise ValueError("La huella SHA-256 del gowitness descargado no coincide con la oficial; se descarta.")
         if os.name != "nt":
