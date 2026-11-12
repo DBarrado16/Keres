@@ -756,6 +756,13 @@ class PortalStore:
         with self.lock, closing(self.database()) as con:
             return auditoria.audits(con)
 
+    def paquete_ia(self, audit_id):
+        """Lo recogido de los servicios en alcance de una ficha, para priorizar con IA (solo lee la base y los Nmap guardados)."""
+        with self.lock, closing(self.database()) as con:
+            if not auditoria.audit_exists(con, audit_id):
+                raise FileNotFoundError("Ficha no encontrada")
+            return auditoria.paquete_ia(con, audit_id, self.root)
+
     def create_audit(self, payload):
         if not isinstance(payload, dict):
             raise ValueError("Carga inválida")
@@ -1019,6 +1026,7 @@ class PortalStore:
             current = auditoria.scope(con, auditoria.audit_of(con, job_id))
             observed = auditoria.observed_hosts(con, job_id)
             cruce = auditoria.vuln_results(con, job_id)  # lo ya cruzado, si se hizo
+            webs = auditoria.web_por_servicio(con, job_id)  # lo que vio la captura (cabeceras, HTML…), si se hizo
 
         def generate(prompt):
             return modelo.generate(prompt, model, self.model_host, schema=prioridad.ESQUEMA)
@@ -1042,6 +1050,10 @@ class PortalStore:
             # inventario, cada servicio lleva lo que ya se sabe de sus vulnerabilidades (si hubo cruce).
             hosts = [a for a in inventory.add_vulns(inventory.build(observed, []), cruce)["activos"]
                      if a["servicios"] and current.status(a["ip"]) == current.IN]
+            for host in hosts:
+                for svc in host["servicios"]:
+                    if web := webs.get((host["ip"], svc["protocolo"], svc["puerto"])):
+                        svc["web"] = web
             rows = prioridad.analizar(hosts, generate, parar=stopping, avance=progress)
             state, error = "completa", ""
         except prioridad.Interrumpido:
@@ -2294,6 +2306,11 @@ class PortalHandler(BaseHTTPRequestHandler):
             if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
                     and parts[3] == "escaneos"):
                 self.json(store.scans(parts[2]))
+                return
+            if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                    and parts[3] == "paquete-ia"):
+                self.send_bytes(200, json.dumps(store.paquete_ia(parts[2]), ensure_ascii=False, indent=2).encode("utf-8"),
+                                "application/json; charset=utf-8", "paquete-ia.json")
                 return
             if path == "/api/modelos":
                 self.json(store.models())

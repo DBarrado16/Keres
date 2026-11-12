@@ -83,6 +83,8 @@ function renderAudits() {
   $("audit-select").disabled = !audits.length;
   $("edit-audit").hidden = !auditById(currentAudit);
   $("scan-audit").hidden = !auditById(currentAudit);
+  $("paquete-ia").hidden = !auditById(currentAudit);
+  if (currentAudit) $("paquete-ia").href = `/api/audits/${currentAudit}/paquete-ia`;
 }
 // --- Escaneos con Nmap de la ficha: lista con progreso y diálogo de lanzamiento ---
 const presetNames = {rapido: "Rápido", completo: "Completo", vpn: "Red difícil / VPN"};
