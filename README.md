@@ -66,6 +66,23 @@ Los mismos pasos con estas diferencias: usa `python3` (`python3 -m keres instala
 
 **Desde WSL.** `python3 -m keres` arranca el portal y lo abre en el navegador de Windows, en `http://127.0.0.1:8787`: WSL 2 reenvía ese puerto al equipo. Si en Windows ya hay otro portal abierto en ese puerto, el navegador verá el de Windows y no el de WSL: ciérralo o arranca el de WSL con `--puerto`. Chromium hace falta igualmente dentro de WSL, porque las capturas las hace el navegador de Linux. **Detectar mis redes** propone la red virtual de WSL, no la de tu equipo: escribe el alcance a mano.
 
+### Para testers (WSL)
+
+Camino corto en WSL 2 con **Kali o Debian**. Si pasas la carpeta en zip, genera el zip con `git archive -o keres.zip HEAD` (solo lleva lo versionado, sin datos de ejecuciones) y descomprímelo dentro de WSL, no en `/mnt/c` (es más lento):
+
+```bash
+bash instalar_wsl.sh
+python3 -m keres
+```
+
+`instalar_wsl.sh` comprueba Python ≥ 3.12, Chromium y Nmap, instala con `apt` (pide `sudo`) lo que falte y descarga y verifica gowitness. No instala nada de IA: es opcional, y sin ella el resto funciona igual. Para una primera prueba sin tocar ninguna red, sube `ejemplos/inventario.xml` y mira la pestaña **Activos**.
+
+Cosas a tener en cuenta:
+
+- **Ubuntu:** su paquete `chromium` es de snap y no funciona bien en WSL. El script no lo instala y avisa; usa Kali/Debian o indica un Chromium real con `--chrome`.
+- **Red:** WSL 2 sale por NAT. Un Nmap lanzado desde dentro no ve la LAN como lo haría desde Windows; para escanear tu red real activa `networkingMode=mirrored` en `.wslconfig`, o importa ficheros de Nmap hechos fuera.
+- **IA con Ollama en Windows:** el portal en WSL no lo encuentra solo; indica su dirección en el portal o con `--ia-url`.
+
 ## Operar desde la web
 
 En Windows puedes hacer doble clic en **`iniciar_portal.cmd`**. Abre el navegador y mantiene el servidor en una terminal; déjala abierta mientras trabajas. No requiere instalar paquetes con pip ni Node. Si usas [Ollama](https://ollama.com) (el servidor de IA por defecto), está instalado y no está en marcha, el lanzador lo arranca en segundo plano para la priorización con IA (con el comando, `--arrancar-ollama`); sigue en marcha al cerrar el portal. Con otro servidor (llama.cpp, LM Studio…), arráncalo tú y pon su dirección en el portal o en `--ia-url`.
