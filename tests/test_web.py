@@ -2455,6 +2455,7 @@ class ModelOptionTests(unittest.TestCase):
             pass
 
         for flags, expected in ((["--ia-url", "http://127.0.0.1:8080/v1"], "http://127.0.0.1:8080/v1"),
+                                (["--ollama", "http://127.0.0.1:9999/v1"], "http://127.0.0.1:9999/v1"),  # sin /v1/v1
                                 (["--ia-url", "http://127.0.0.1:8080/v1", "--ollama", "http://127.0.0.1:9999"],
                                  "http://127.0.0.1:9999/v1")):
             args = cli.build_parser().parse_args(["web", "--datos", "datos", *flags])

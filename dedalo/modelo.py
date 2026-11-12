@@ -32,6 +32,7 @@ _MODEL_NAME = re.compile(r"[\w.:/-]{1,200}")
 # del portal. No se lee OPENAI_API_KEY ni OPENROUTER_API_KEY: una clave pensada para otro servicio no debe
 # poder salir hacia el que se configure aquí por descuido.
 CLAVE_IA_ENV = "DEDALO_IA_CLAVE"
+MAX_RESPUESTA = 16 * 1024 * 1024  # tope de lo que se lee de un servidor de IA; una respuesta real son unos KB
 
 # Motor opcional por API de Claude (a conciencia; los datos salen del equipo). La clave va en
 # una variable de entorno, nunca en la base ni en el repo.
@@ -92,6 +93,8 @@ def check_url(url: str, sin_internet: bool = False) -> tuple[str, bool]:
         raise ValueError("La dirección del servidor de IA no es válida.") from exc
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError("La dirección del servidor de IA tiene que empezar por http:// o https://.")
+    if re.search(r"\s", parts.netloc) or parts.port == 0:
+        raise ValueError("La dirección del servidor de IA no es válida: revisa el nombre y el puerto.")
     if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
         raise ValueError("La dirección del servidor de IA no puede llevar usuario, contraseña, parámetros ni «#»: "
                          f"la clave va en la variable de entorno {CLAVE_IA_ENV}.")
@@ -166,11 +169,33 @@ def _es_timeout(exc: Exception) -> bool:
     return isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
 
 
+def _solo_locales(base: str, names: list[str], timeout: int) -> list[str]:
+    """Quita los modelos que un servidor de este equipo no sirve de verdad en este equipo.
+
+    Los de nombre «cloud» o «…-cloud» salen por el nombre. Un Ollama marca además, en su /api/tags (su API
+    propia), los alias que sirve desde su nube con un nombre local y los que no generan texto (solo
+    embeddings): /v1/models no lo dice. Si el servidor no es Ollama, no hay /api/tags y no se quita nada más.
+    """
+    quitar = {name for name in names if _cloud(name)}
+    try:
+        entries = _pedir(base.removesuffix("/v1") + "/api/tags", None, timeout)["models"]
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        entries = []
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            continue
+        capabilities = entry.get("capabilities")  # un Ollama antiguo no las dice: entonces se ofrece
+        if any(key.startswith("remote") for key in entry) or (isinstance(capabilities, list) and "completion" not in capabilities):
+            quitar.add(entry["name"])
+    return [name for name in names if name not in quitar]
+
+
 def list_models(url: str = IA_URL, timeout: int = 5, *, aceptado: str = "", sin_internet: bool = False) -> list[dict]:
     """Modelos que ofrece el servidor de IA (`GET /v1/models`), por nombre y ordenados.
 
-    En un servidor de este equipo quedan fuera los de la nube de Ollama. No todos los servidores ofrecen la
-    lista: quien llama puede seguir con un nombre escrito a mano. Si no se puede hablar con él, ValueError.
+    En un servidor de este equipo quedan fuera los de la nube de Ollama y los que no generan texto
+    (_solo_locales). No todos los servidores ofrecen la lista: quien llama puede seguir con un nombre
+    escrito a mano. Si no se puede hablar con él, ValueError.
     """
     base, externo = check_destino(url, aceptado, sin_internet)
     try:
@@ -181,7 +206,7 @@ def list_models(url: str = IA_URL, timeout: int = 5, *, aceptado: str = "", sin_
         raise ValueError(f"No se pudo hablar con el servidor de IA en {base}: {exc}. "
                          "¿Está arrancado, y la dirección acaba en /v1?") from exc
     if not externo:
-        names = [name for name in names if not _cloud(name)]
+        names = _solo_locales(base, names, timeout)
     return sorted(({"nombre": name} for name in names), key=lambda model: model["nombre"].lower())
 
 
@@ -259,7 +284,10 @@ def _pedir(url: str, cuerpo: dict | None, timeout: int, cabeceras: dict | None =
     request = urllib.request.Request(url, data=data, headers=cabeceras or _cabeceras())
     try:
         with _OPENER.open(request, timeout=timeout) as response:
-            return json.loads(response.read())
+            raw = response.read(MAX_RESPUESTA + 1)
+        if len(raw) > MAX_RESPUESTA:  # un servidor externo no debe poder llenar la memoria del portal
+            raise ValueError("La respuesta del servidor de IA es demasiado grande.")
+        return json.loads(raw)
     except urllib.error.HTTPError as exc:
         exc.close()  # un error HTTP también es una respuesta abierta; el código sigue disponible
         raise

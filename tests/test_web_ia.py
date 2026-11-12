@@ -46,6 +46,18 @@ class IaConfigTests(unittest.TestCase):
         self.assertFalse(self.store.set_ia_config({"url": "https://api.openai.com/v1"})["aceptado"])
         self.assertFalse(self.store.set_ia_config({"url": EXTERNO["url"]})["aceptado"])
 
+    def test_an_external_url_given_at_startup_is_not_used_until_accepted(self):
+        with tempfile.TemporaryDirectory() as other:
+            store = PortalStore(other, ia_url=EXTERNO["url"])  # lo que llega de --ia-url
+            try:
+                cfg = store.ia_config()
+                self.assertEqual((cfg["externo"], cfg["aceptado"]), (True, False))
+                with patch("dedalo.web.modelo.generate") as generate, self.assertRaisesRegex(ValueError, "acepta en el portal"):
+                    store.analyze("cualquiera")
+                generate.assert_not_called()
+            finally:
+                store.close()
+
     def test_with_sin_internet_an_external_server_is_refused(self):
         with tempfile.TemporaryDirectory() as other:
             store = PortalStore(other, sin_internet=True)

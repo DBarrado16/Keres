@@ -2551,8 +2551,9 @@ def serve_portal(args):
     # --ollama HOST es un atajo de --ia-url HOST/v1 y manda sobre él. Con --sin-internet (o DEDALO_SIN_INTERNET)
     # un servidor de IA de fuera de este equipo no se admite ni como valor inicial.
     sin_internet = sin_internet_activo(True if args.sin_internet else None)  # None: decide DEDALO_SIN_INTERNET
-    ia_url, _ = modelo.check_url(args.ollama.rstrip("/") + "/v1" if args.ollama else args.ia_url, sin_internet)
-    ollama = args.ollama or ollama_de(ia_url)
+    ollama = args.ollama.rstrip("/").removesuffix("/v1") if args.ollama else None  # quien escribe /v1 de más, vale
+    ia_url, _ = modelo.check_url(ollama + "/v1" if ollama else args.ia_url, sin_internet)
+    ollama = ollama or ollama_de(ia_url)
     if args.arrancar_ollama and ollama:
         # Antes que el portal: así su primera consulta de modelos ya encuentra a Ollama.
         _, message = modelo.ensure_running(ollama)

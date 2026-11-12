@@ -53,9 +53,15 @@ class FakeOpenAI(BaseHTTPRequestHandler):
         else:
             self._responder(self.estado, self.respuesta)
 
+    tags = {"models": []}      # lo que contesta a /api/tags, la API propia de Ollama
+    estado_tags = 200
+
     def do_GET(self):
         self.peticiones.append({"ruta": self.path, "autorizacion": self.headers.get("Authorization")})
-        self._responder(self.estado, self.respuesta)
+        if self.path == "/api/tags":
+            self._responder(self.estado_tags, self.tags)
+        else:
+            self._responder(self.estado, self.respuesta)
 
     def log_message(self, *args):
         pass
@@ -200,6 +206,7 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(modelo.check_url("https://openrouter.ai/api/v1"), ("https://openrouter.ai/api/v1", True))
         for url in ("https://usuario:clave@example.com/v1", "http://127.0.0.1:1/v1?x=1", "http://127.0.0.1/v1#a",
                     "ftp://127.0.0.1/v1", "file:///etc/passwd", "http://127.0.0.1:99999/v1", "", None,
+                    "https://exa mple.com/v1", "https://example.com:0/v1",
                     # Los nombres que solo lo parecen son de fuera, y por http no valen.
                     "http://127.0.0.1.example.com/v1", "http://localhost.example.com/v1", "http://10.0.0.5:8080/v1"):
             with self.subTest(url=url), self.assertRaises(ValueError):
@@ -232,6 +239,32 @@ class ModelTests(unittest.TestCase):
         with serving(handler) as base:
             self.assertEqual(modelo.list_models(base + "/v1"), [{"nombre": "A"}, {"nombre": "b"}])
         self.assertEqual(handler.peticiones[0]["ruta"], "/v1/models")
+
+    def test_hides_what_an_ollama_serves_from_its_cloud_or_cannot_answer(self):
+        # /v1/models no dice qué alias corre en la nube de Ollama ni qué modelo solo hace embeddings: /api/tags sí.
+        names = ("qwen3:8b", "alias-remoto:latest", "nomic-embed-text:latest", "antiguo:7b")
+        tags = {"models": [{"name": "qwen3:8b", "capabilities": ["completion"]},
+                           {"name": "alias-remoto:latest", "remote_host": "https://ollama.com:443"},
+                           {"name": "nomic-embed-text:latest", "capabilities": ["embedding"]},
+                           {"name": "antiguo:7b"}]}  # un Ollama viejo no dice capabilities: se ofrece
+        models = {"data": [{"id": name} for name in names]}
+        with serving(falso(respuesta=models, tags=tags)) as base:
+            self.assertEqual(modelo.list_models(base + "/v1"), [{"nombre": "antiguo:7b"}, {"nombre": "qwen3:8b"}])
+        # Si no es Ollama (no hay /api/tags), se ofrece lo que diga /v1/models.
+        with serving(falso(respuesta=models, estado_tags=404)) as base:
+            self.assertEqual(len(modelo.list_models(base + "/v1")), 4)
+
+    def test_an_external_server_is_not_asked_for_ollamas_tags(self):
+        with answering(json.dumps({"data": [{"id": "openai/gpt-4o"}]}).encode()) as opened:
+            self.assertEqual(modelo.list_models("https://openrouter.ai/api/v1", aceptado="openrouter.ai"),
+                             [{"nombre": "openai/gpt-4o"}])
+        self.assertEqual(opened.call_count, 1)
+
+    def test_an_oversized_answer_is_refused(self):
+        for ask in (lambda: modelo.generate("p", "m"), lambda: modelo.list_models()):
+            with self.subTest(ask=ask), patch.object(modelo, "MAX_RESPUESTA", 100), answering(b"x" * 500), \
+                    self.assertRaisesRegex(ValueError, "demasiado grande"):
+                ask()
 
     def test_listing_models_explains_failures(self):
         with patch.object(modelo._OPENER, "open", side_effect=urllib.error.URLError("refused")):
