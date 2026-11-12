@@ -91,19 +91,25 @@ def build_parser() -> argparse.ArgumentParser:
     # Sin espacios alrededor: en cmd, «set DEDALO_MODELO=modelo » guarda el espacio final.
     portal.add_argument("--modelo", type=model_option(modelo.check_model),
                         default=os.environ.get("DEDALO_MODELO", "").strip() or modelo.DEFAULT_MODEL,
-                        help="Modelo local de Ollama que se propone para priorizar con IA; en el portal se puede "
+                        help="Modelo con el que se propone priorizar con IA; en el portal se puede "
                              f"elegir otro (DEDALO_MODELO o {modelo.DEFAULT_MODEL})")
-    portal.add_argument("--ollama", type=model_option(modelo.check_local), default=modelo.OLLAMA,
-                        help=f"Servidor de Ollama en este equipo ({modelo.OLLAMA})")
+    portal.add_argument("--ia-url", type=model_option(lambda url: modelo.check_url(url)[0]), default=modelo.IA_URL,
+                        help="Servidor de IA compatible con OpenAI (Ollama, llama.cpp, LM Studio, OpenRouter…), con su /v1 "
+                             f"({modelo.IA_URL}). Uno que no esté en este equipo exige https y que lo aceptes en el portal; "
+                             f"la clave, si hace falta, va en la variable de entorno {modelo.CLAVE_IA_ENV}")
+    portal.add_argument("--ollama", type=model_option(modelo.check_local), default=None,
+                        help=f"Atajo de --ia-url para un Ollama de este equipo ({modelo.OLLAMA}): equivale a HOST/v1")
     portal.add_argument("--arrancar-ollama", action="store_true",
-                        help="Si Ollama está instalado y no responde, arrancarlo en segundo plano (lo usa iniciar_portal.cmd)")
+                        help="Si el servidor de IA es un Ollama de este equipo, está instalado y no responde, arrancarlo "
+                             "en segundo plano (lo usa iniciar_portal.cmd)")
     portal.add_argument("--dns-dominio", default="example.com",
                         help="Dominio que el descubrimiento usa para sondear servidores DNS (modo servidores)")
     portal.add_argument("--catalogo", type=Path,
                         help="Fichero del catálogo de credenciales compartido; por defecto el del repo")
     portal.add_argument("--sin-internet", action="store_true",
                         help="Apagar las salidas a internet del cruce de vulnerabilidades (NVD, CISA KEV, Exploit-DB, "
-                             "GitHub): solo datos locales; también con DEDALO_SIN_INTERNET=1")
+                             "GitHub) y los servidores de IA que no estén en este equipo (también Claude): solo datos "
+                             "locales; también con DEDALO_SIN_INTERNET=1")
 
     show = subcommands.add_parser("ver", help="Abrir el visor de una subred, un rango o todo")
     show.add_argument("salida", help="Carpeta de una ejecución")

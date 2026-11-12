@@ -32,14 +32,14 @@ def first_image(results):
 
 def model_answering(level="alta"):
     """Modelo falso, sin red, que contesta lo mismo a cada host."""
-    def model(prompt, name, host, timeout=120, schema=None):
+    def model(prompt, name, host, timeout=120, schema=None, **_):
         return json.dumps({"rol": "R", "nivel": level, "motivo": "m", "siguiente": "s"})
     return model
 
 
 def model_waiting_at(call, release, level="alta"):
     """Modelo falso que en la pregunta número `call` espera a `release`, como uno lento; anota cada pregunta."""
-    def model(prompt, name, host, timeout=120, schema=None):
+    def model(prompt, name, host, timeout=120, schema=None, **_):
         model.calls.append(prompt)
         if len(model.calls) == call:
             release.wait(10)
@@ -291,28 +291,30 @@ class PortalTests(unittest.TestCase):
             self.assertIsNone(self.store.detail(job["id"])["analisis"])
         model.assert_not_called()
 
-    def test_the_portal_lists_the_local_models_and_the_default(self):
-        models = [{"nombre": "fsec-analyst:latest", "tamano": "8.0B"}]
+    def test_the_portal_lists_the_models_of_the_ai_server(self):
+        models = [{"nombre": "fsec-analyst:latest"}]
         with patch("dedalo.web.modelo.list_models", return_value=models) as listed:
             status, content = self.request("/api/modelos")
-        self.assertEqual((status, json.loads(content)), (200, {"modelos": models, "predeterminado": web.modelo.DEFAULT_MODEL, "error": ""}))
-        listed.assert_called_once_with(web.modelo.OLLAMA)
+        self.assertEqual((status, json.loads(content)), (200, {"modelos": models, "error": ""}))
+        listed.assert_called_once_with(web.modelo.IA_URL, aceptado="", sin_internet=False)
 
-    def test_the_model_list_explains_when_ollama_does_not_answer(self):
-        with patch("dedalo.web.modelo.list_models", side_effect=ValueError("No se pudo hablar con Ollama")):
+    def test_the_model_list_explains_when_the_server_does_not_answer(self):
+        with patch("dedalo.web.modelo.list_models", side_effect=ValueError("No se pudo hablar con el servidor de IA")):
             status, content = self.request("/api/modelos")
         self.assertEqual((status, json.loads(content)["modelos"], json.loads(content)["error"]),
-                         (200, [], "No se pudo hablar con Ollama"))
+                         (200, [], "No se pudo hablar con el servidor de IA"))
 
     def test_the_analysis_uses_the_model_chosen_in_the_portal(self):
         job, names = self.create(), []
 
-        def model(prompt, name, host, timeout=120, schema=None):
+        def model(prompt, name, host, timeout=120, schema=None, **_):
             names.append(name)
             return json.dumps({"rol": "R", "nivel": "media", "motivo": "m", "siguiente": "s"})
 
+        status, content = self.request("/api/ia-config", {"modelo": "qwen3:8b"})
+        self.assertEqual((status, json.loads(content)["modelo"]), (200, "qwen3:8b"))
         with patch("dedalo.web.modelo.generate", side_effect=model):
-            status, content = self.request("/api/jobs/" + job["id"] + "/analizar", {"modelo": "qwen3:8b"})
+            status, content = self.request("/api/jobs/" + job["id"] + "/analizar", {})
             self.assertEqual(status, 202, content)
             self.settled(job["id"])
         self.assertEqual(set(names), {"qwen3:8b"})
@@ -321,13 +323,10 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(options["modelo"], "qwen3:8b")  # queda anotado con qué modelo se analizó
 
     def test_a_model_name_that_is_not_a_local_model_is_refused(self):
-        job = self.create()
-        with patch("dedalo.web.modelo.generate") as model:
-            for chosen in ("gpt-oss:120b-cloud", "", 7, "x" * 300, "modelo con espacios"):
-                with self.subTest(chosen=chosen):
-                    self.assertEqual(self.request("/api/jobs/" + job["id"] + "/analizar", {"modelo": chosen})[0], 400)
-            self.assertIsNone(self.store.detail(job["id"])["analisis"])
-        model.assert_not_called()
+        for chosen in ("gpt-oss:120b-cloud", 7):  # la forma de cada nombre se prueba en test_modelo
+            with self.subTest(chosen=chosen):
+                self.assertEqual(self.request("/api/ia-config", {"modelo": chosen})[0], 400)
+        self.assertEqual(self.store.ia_config()["modelo"], web.modelo.DEFAULT_MODEL)  # no se guardó ninguno
 
     def credential_probe(self, resultado):
         """Prueba de credenciales falsa, sin red: `resultado(ip, objetivo) -> bool`."""
@@ -597,7 +596,7 @@ class PortalTests(unittest.TestCase):
         self.assertIsNone(self.store.detail(job["id"])["analisis"])
         calls = []
 
-        def model(prompt, name, host, timeout=120, schema=None):
+        def model(prompt, name, host, timeout=120, schema=None, **_):
             calls.append((prompt, name, host, schema))
             level = "alta" if '"10.10.5.10"' in prompt else "media"
             return json.dumps({"rol": "Servidor web", "nivel": level, "motivo": "Por sus puertos.", "siguiente": "Revisar."})
@@ -606,14 +605,14 @@ class PortalTests(unittest.TestCase):
         self.assertEqual((detail["analisis"]["estado"], detail["analisis"]["error"]), ("completa", ""))
         self.assertEqual([(p["ip"], p["nivel"]) for p in detail["prioridades"]], [("10.10.5.10", "alta"), ("10.10.6.20", "media")])
         self.assertFalse(any("192.168.1.8" in call[0] for call in calls))  # fuera de alcance: no se analiza
-        self.assertEqual({(name, host) for _, name, host, _ in calls}, {(web.modelo.DEFAULT_MODEL, web.modelo.OLLAMA)})
+        self.assertEqual({(name, host) for _, name, host, _ in calls}, {(web.modelo.DEFAULT_MODEL, web.modelo.IA_URL)})
         self.assertTrue(all(schema == web.prioridad.ESQUEMA for *_, schema in calls))  # el modelo contesta con el esquema
 
     def test_analysis_gives_the_model_what_the_capture_saw_of_each_service(self):
         job = self.create()
         calls = []
 
-        def model(prompt, name, host, timeout=120, schema=None):
+        def model(prompt, name, host, timeout=120, schema=None, **_):
             calls.append(prompt)
             return json.dumps({"rol": "Servidor web", "nivel": "media", "motivo": "Por su web.", "siguiente": "Revisar."})
 
@@ -644,7 +643,7 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(status, 201, content)
         job, prompts = json.loads(content), []
 
-        def model(prompt, name, host, timeout=120, schema=None):
+        def model(prompt, name, host, timeout=120, schema=None, **_):
             prompts.append(prompt)
             return json.dumps({"rol": "R", "nivel": "media", "motivo": "m", "siguiente": "s"})
 
@@ -737,7 +736,7 @@ class PortalTests(unittest.TestCase):
         job = self.create()
         calls = []
 
-        def model(prompt, name, host, timeout=120, schema=None):
+        def model(prompt, name, host, timeout=120, schema=None, **_):
             calls.append(prompt)
             self.store.closing = True  # el usuario cierra el portal mientras el modelo contesta al primer host
             return json.dumps({"rol": "R", "nivel": "alta", "motivo": "m", "siguiente": "s"})
@@ -939,7 +938,7 @@ class PortalTests(unittest.TestCase):
                             (capture, target["url"]))
             version = auditoria.start_version(con, job["id"], {"engine": "ollama", "model": "m"})
         seen = []
-        with patch("dedalo.web.modelo.generador", return_value=lambda prompt: ""), \
+        with patch.object(self.store, "_generator", return_value=lambda prompt: ""), \
                 patch("dedalo.web.favicones.descargar", return_value=None), \
                 patch("dedalo.web.fingerprint.detectar", side_effect=lambda items, *a, **k: seen.extend(items) or []):
             self.store._detect(job["id"], version, "ollama", "m")
@@ -970,7 +969,7 @@ class PortalTests(unittest.TestCase):
                                                                  "fuente": "demo"}},
                     "sha256": {}}
         seen = []
-        with patch("dedalo.web.modelo.generador", return_value=lambda prompt: ""), \
+        with patch.object(self.store, "_generator", return_value=lambda prompt: ""), \
                 patch("dedalo.web.fingerprint.detectar", side_effect=lambda items, *a, **k: seen.extend(items) or []), \
                 patch("dedalo.web.favicones.cargar", return_value=catalogo), \
                 patch("dedalo.web.favicones.descargar", return_value=contenido) as descargar:
@@ -984,7 +983,7 @@ class PortalTests(unittest.TestCase):
         # El alcance cambia DESPUÉS de capturar: el servicio queda fuera justo antes de detectar.
         self.store.update_audit(self.audit["id"], {"nombre": "Cliente de prueba", "incluir": "192.0.2.0/24"})
         seen = []
-        with patch("dedalo.web.modelo.generador", return_value=lambda prompt: ""), \
+        with patch.object(self.store, "_generator", return_value=lambda prompt: ""), \
                 patch("dedalo.web.fingerprint.detectar", side_effect=lambda items, *a, **k: seen.extend(items) or []), \
                 patch("dedalo.web.favicones.descargar") as descargar:
             self.store._detect(job_id, version, "ollama", "m")
@@ -2381,7 +2380,7 @@ class PortTests(unittest.TestCase):
             try:
                 args = argparse.Namespace(datos=second_data, gowitness="indicado", chrome=None, nmap=None,
                                           puerto=server.server_address[1], abrir=False,
-                                          modelo=web.modelo.DEFAULT_MODEL, ollama=web.modelo.OLLAMA, arrancar_ollama=False,
+                                          modelo=web.modelo.DEFAULT_MODEL, ollama=None, ia_url=web.modelo.IA_URL, arrancar_ollama=False,
                                           dns_dominio="example.com", catalogo=None, sin_internet=False)
                 with self.assertRaisesRegex(ValueError, "ya está en uso"):
                     web.serve_portal(args)
@@ -2440,8 +2439,59 @@ class ModelOptionTests(unittest.TestCase):
         with patch("dedalo.web.ensure_gowitness"), patch("dedalo.web.PortalStore", side_effect=Stop) as store:
             with self.assertRaises(Stop):
                 web.serve_portal(args)
-        self.assertEqual((store.call_args.kwargs["model"], store.call_args.kwargs["ollama"]),
-                         ("qwen2.5:7b", "http://127.0.0.1:9999"))
+        self.assertEqual((store.call_args.kwargs["model"], store.call_args.kwargs["ia_url"]),
+                         ("qwen2.5:7b", "http://127.0.0.1:9999/v1"))
+
+    def test_the_ai_server_option_and_the_ollama_alias(self):
+        parse = cli.build_parser().parse_args
+        self.assertEqual((parse(["web"]).ia_url, parse(["web"]).ollama), (web.modelo.IA_URL, None))
+        self.assertEqual(parse(["web", "--ia-url", "https://openrouter.ai/api/v1"]).ia_url, "https://openrouter.ai/api/v1")
+        for flags in (["--ia-url", "https://usuario:clave@example.com/v1"], ["--ia-url", "http://10.0.0.5:8080/v1"]):
+            with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse(["web", *flags])
+
+    def test_the_url_reaches_the_portal_and_the_ollama_alias_wins(self):
+        class Stop(Exception):
+            pass
+
+        for flags, expected in ((["--ia-url", "http://127.0.0.1:8080/v1"], "http://127.0.0.1:8080/v1"),
+                                (["--ollama", "http://127.0.0.1:9999/v1"], "http://127.0.0.1:9999/v1"),  # sin /v1/v1
+                                (["--ia-url", "http://127.0.0.1:8080/v1", "--ollama", "http://127.0.0.1:9999"],
+                                 "http://127.0.0.1:9999/v1")):
+            args = cli.build_parser().parse_args(["web", "--datos", "datos", *flags])
+            with self.subTest(flags=flags), patch("dedalo.web.ensure_gowitness"), \
+                    patch("dedalo.web.PortalStore", side_effect=Stop) as store:
+                with self.assertRaises(Stop):
+                    web.serve_portal(args)
+            self.assertEqual(store.call_args.kwargs["ia_url"], expected)
+
+    def test_an_external_ai_server_is_refused_at_startup_with_sin_internet(self):
+        for flags, env in ((["--sin-internet"], {}), ([], {"DEDALO_SIN_INTERNET": "1"})):
+            args = cli.build_parser().parse_args(["web", "--datos", "datos", "--ia-url", "https://openrouter.ai/api/v1", *flags])
+            with self.subTest(flags=flags, env=env), patch.dict(os.environ, env), patch("dedalo.web.ensure_gowitness"), \
+                    patch("dedalo.web.PortalStore") as store:
+                with self.assertRaisesRegex(ValueError, "sin-internet"):
+                    web.serve_portal(args)
+            store.assert_not_called()
+
+    def test_ollama_is_only_started_when_the_url_is_ollamas(self):
+        class Stop(Exception):
+            pass
+
+        for flags, expected in ((["--arrancar-ollama"], "http://127.0.0.1:11434"),
+                                (["--arrancar-ollama", "--ollama", "http://127.0.0.1:11500"], "http://127.0.0.1:11500"),
+                                (["--arrancar-ollama", "--ia-url", "http://127.0.0.1:8080/v1"], None),  # un llama-server
+                                (["--arrancar-ollama", "--ia-url", "https://openrouter.ai/api/v1"], None)):
+            args = cli.build_parser().parse_args(["web", "--datos", "datos", *flags])
+            with self.subTest(flags=flags), patch("dedalo.web.ensure_gowitness"), \
+                    patch("dedalo.web.PortalStore", side_effect=Stop), redirect_stdout(io.StringIO()), \
+                    patch("dedalo.web.modelo.ensure_running", return_value=(False, "")) as ensure:
+                with self.assertRaises(Stop):
+                    web.serve_portal(args)
+            if expected:
+                ensure.assert_called_once_with(expected)
+            else:
+                ensure.assert_not_called()
 
 
 class SinInternetTests(unittest.TestCase):
@@ -2488,9 +2538,12 @@ class SinInternetTests(unittest.TestCase):
         class Stop(Exception):
             pass
 
-        for flags, esperado in (([], None), (["--sin-internet"], True)):
+        # serve_portal resuelve el interruptor una vez (flag, si no la variable) y se lo pasa ya resuelto al portal.
+        sin_variable = {k: v for k, v in os.environ.items() if k != "DEDALO_SIN_INTERNET"}
+        for flags, esperado in (([], False), (["--sin-internet"], True)):
             args = cli.build_parser().parse_args(["web", "--datos", "datos", *flags])
             with self.subTest(flags=flags), patch("dedalo.web.ensure_gowitness"), \
+                    patch.dict(os.environ, sin_variable, clear=True), \
                     patch("dedalo.web.PortalStore", side_effect=Stop) as store:
                 with self.assertRaises(Stop):
                     web.serve_portal(args)

@@ -341,13 +341,12 @@ function render() {
   $("discovery-tools").hidden = activeTab !== "discovery";
   document.querySelector(".tab-actions").hidden = activeTab === "logs" || activeTab === "priority" || activeTab === "vulns" || activeTab === "credentials" || activeTab === "discovery";
   const analysis = current.analisis, analysing = activeStates.has(analysis?.estado), progress = analysis?.progreso;
-  const chosenModel = $("model-select").value;
-  $("analyze-job").disabled = mutating || running || analysing || !chosenModel;
+  const whyNot = iaWhyNot();
+  $("analyze-job").disabled = mutating || running || analysing || !!whyNot;
   $("analyze-job").textContent = analysing ? (progress ? `Analizando ${progress.hechos} de ${progress.total}…` : "Analizando…")
     : analysis ? "Volver a analizar" : "Analizar con IA";
-  $("analyze-job").title = running ? "Espera a que termine la captura"
-    : !chosenModel ? (models ? "No hay ningún modelo de Ollama para elegir" : "Buscando los modelos de Ollama…") : "";
-  $("model-select").disabled = mutating || !chosenModel;
+  $("analyze-job").title = running ? "Espera a que termine la captura" : whyNot;
+  for (const id of ["ia-url", "ia-model", "ia-accept"]) $(id).disabled = mutating;
   $("stop-analysis").hidden = !analysing;
   $("stop-analysis").disabled = mutating || analysis?.estado === "deteniendo";
   $("stop-analysis").textContent = analysis?.estado === "en_cola" ? "Cancelar análisis" : analysis?.estado === "deteniendo" ? "Parada solicitada…" : "Detener tras este host";
@@ -419,32 +418,65 @@ function copyForOneNote(gi, button) {
     .catch(error => notice("No se pudo copiar al portapapeles: " + error.message))
     .finally(() => { button.disabled = false; button.textContent = "Copiar para OneNote"; });
 }
-// Modelos descargados en el Ollama de este equipo (/api/modelos); se piden al arrancar y al abrir Priorización.
-let models = null;
-function storedModel() { try { return localStorage.getItem("dedalo-modelo") || ""; } catch { return ""; } }
-async function loadModels() {
+// Servidor y modelo de IA (global, /api/ia-config) y los modelos que ofrece (/api/modelos); se piden al arrancar y
+// al abrir Priorización. Un servidor que no está en este equipo no se usa hasta que se marca la casilla de aceptación.
+let iaConfig = null, models = null;
+function iaWhyNot() {  // por qué no se puede analizar ahora, o "" si se puede
+  if (!iaConfig) return models?.error || "Buscando el servidor de IA…";
+  if (iaConfig.error) return iaConfig.error;
+  if (!iaConfig.modelo) return "Escribe el modelo de IA";
+  if (iaConfig.externo && !iaConfig.aceptado) return "Acepta que los datos salgan hacia " + iaConfig.host;
+  return "";
+}
+async function loadModelList() {
   try { models = await request("/api/modelos"); }
-  catch (error) { models = {modelos: [], predeterminado: "", error: error.message}; }
-  renderModels();
+  catch (error) { models = {modelos: [], error: error.message}; }
+}
+async function loadModels(force = false) {
+  try { iaConfig = await request("/api/ia-config"); }
+  catch (error) { iaConfig = null; models = {modelos: [], error: error.message}; }
+  if (iaConfig) await loadModelList();
+  renderModels(force);
   if (current) render();
 }
-function renderModels() {
-  const select = $("model-select"), list = models.modelos, names = list.map(model => model.nombre);
-  // El último elegido en este navegador; si no, el predeterminado; si no está descargado, el primero.
-  const chosen = [select.value, storedModel(), models.predeterminado].find(name => names.includes(name)) || names[0] || "";
-  select.innerHTML = list.map(model => `<option value="${escapeHtml(model.nombre)}">${escapeHtml(model.nombre)}${model.tamano ? " · " + escapeHtml(model.tamano) : ""}</option>`).join("");
-  select.value = chosen;
-  let hint = "";
-  if (models.error) hint = "Ollama no responde en este equipo: arráncalo para analizar con IA. " + models.error;
-  else if (!list.length) hint = "Ollama no tiene modelos descargados. Descarga uno (por ejemplo, «ollama pull qwen3:8b») y vuelve a abrir esta pestaña.";
-  else if (models.predeterminado && !names.includes(models.predeterminado) && !names.includes(storedModel()))
-    hint = `El modelo predeterminado (${models.predeterminado}) no está descargado; se propone ${chosen}.`;
-  $("model-hint").textContent = hint;
-  $("model-hint").hidden = !hint;
+function renderModels(force = false) {
+  const status = $("ia-status");
+  if (!iaConfig) { status.textContent = iaWhyNot(); return; }
+  // Lo que el operador está escribiendo no se pisa hasta que lo confirma (change); tras guardar, sí (force).
+  if (force || document.activeElement !== $("ia-url")) $("ia-url").value = iaConfig.url;
+  if (force || document.activeElement !== $("ia-model")) $("ia-model").value = iaConfig.modelo;
+  $("ia-models").innerHTML = (models?.modelos || []).map(item => `<option value="${escapeHtml(item.nombre)}"></option>`).join("");
+  $("ia-accept-row").hidden = !iaConfig.externo;
+  $("ia-accept").checked = !!iaConfig.aceptado;
+  $("ia-accept-host").textContent = iaConfig.host;
+  const parts = [iaConfig.error || (iaConfig.externo ? iaConfig.aviso : "Servidor en este equipo: los datos del cliente no salen de él.")];
+  if (!iaConfig.error && !(iaConfig.externo && !iaConfig.aceptado)) {
+    const names = (models?.modelos || []).map(item => item.nombre);
+    parts.push(models?.error ? "No se pudo leer la lista de modelos (" + models.error + "); puedes escribir el nombre a mano."
+      : `${names.length} modelos disponibles.`);
+    if (!models?.error && names.length && !names.includes(iaConfig.modelo)) parts.push(`«${iaConfig.modelo}» no está en esa lista.`);
+  }
+  if (!iaConfig.externo) parts.push(iaConfig.clave_definida ? "Clave definida en DEDALO_IA_CLAVE." : "");
+  status.textContent = parts.filter(Boolean).join(" ");
 }
-$("model-select").addEventListener("change", () => {
-  try { localStorage.setItem("dedalo-modelo", $("model-select").value); } catch {}
-  renderModels(); render();
+async function saveIaConfig(changes) {
+  const before = iaConfig;
+  try { iaConfig = await request("/api/ia-config", changes); }
+  catch (error) { notice(error.message); }  // iaConfig se queda como estaba y la pantalla vuelve a ello
+  // La lista de modelos y el aviso de la detección solo dependen del servidor y de su aceptación, no del modelo.
+  if (!before || before.url !== iaConfig.url || before.aceptado !== iaConfig.aceptado) {
+    await loadModelList();
+    loadVersionConfig();
+  }
+  renderModels(true);
+  if (current) render();
+}
+$("ia-url").addEventListener("change", () => saveIaConfig({url: $("ia-url").value}));
+$("ia-model").addEventListener("change", () => saveIaConfig({modelo: $("ia-model").value}));
+$("ia-accept").addEventListener("change", () => saveIaConfig({acepta: $("ia-accept").checked}));
+$("ia-probe").addEventListener("click", async () => {
+  $("ia-probe").disabled = true;
+  try { await loadModels(); } finally { $("ia-probe").disabled = false; }
 });
 function renderPriority() {
   // Lo que escribe el modelo puede venir influido por el equipo analizado: todo pasa por escapeHtml.
@@ -860,30 +892,29 @@ async function action(type, body = {}) {
 let versionConfig = null;
 async function loadVersionConfig() {
   try { versionConfig = await request("/api/version-config"); }
-  catch { versionConfig = {enabled: false, engine: "ollama"}; }
+  catch { versionConfig = {enabled: false, engine: "openai"}; }
   renderVersionSetting();
 }
 function renderVersionSetting() {
   if (!versionConfig) return;
   $("version-enabled").checked = !!versionConfig.enabled;
-  $("version-engine").value = versionConfig.engine || "ollama";
-  const avisar = versionConfig.engine === "claude" && versionConfig.aviso;
-  $("version-warning").hidden = !avisar;
-  $("version-warning").textContent = avisar ? versionConfig.aviso : "";
+  $("version-engine").value = versionConfig.engine || "openai";
+  // El aviso lo da el servidor: con Claude, o con un servidor de IA que no está en este equipo.
+  $("version-warning").hidden = !versionConfig.aviso;
+  $("version-warning").textContent = versionConfig.aviso || "";
 }
 async function saveVersionConfig() {
+  // Con el servidor de IA de arriba, la detección usa su modelo; con Claude, el del servidor del portal.
   const engine = $("version-engine").value;
-  // Con Ollama, la detección usa el modelo elegido arriba; con Claude, el del servidor.
-  const model = engine === "claude" ? "" : ($("model-select").value || "");
   try {
-    versionConfig = await request("/api/version-config", {enabled: $("version-enabled").checked, engine, model});
+    versionConfig = await request("/api/version-config", {enabled: $("version-enabled").checked, engine});
     renderVersionSetting();
   } catch (error) { notice("No se pudo guardar el ajuste de detección: " + error.message); }
 }
 $("version-enabled").addEventListener("change", saveVersionConfig);
 $("version-engine").addEventListener("change", saveVersionConfig);
 $("start-job").addEventListener("click", () => action("start"));
-$("analyze-job").addEventListener("click", () => action("analizar", {modelo: $("model-select").value}));
+$("analyze-job").addEventListener("click", () => action("analizar"));
 $("stop-analysis").addEventListener("click", () => action("detener-analisis"));
 $("test-credentials").addEventListener("click", () => {
   if (confirm("Esto intentará entrar en los servicios en alcance de esta ejecución con sus contraseñas de fábrica. ¿Seguir?")) action("probar-credenciales");

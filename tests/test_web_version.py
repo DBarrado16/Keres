@@ -63,7 +63,7 @@ class VersionConfigTests(unittest.TestCase):
         kind, payload = self.store.pending.get_nowait()
         self.assertEqual(kind, "version")
         self.assertEqual(payload[0], "imp")
-        self.assertEqual(payload[2], "ollama")
+        self.assertEqual(payload[2], "openai")  # «ollama» se guarda y se lee como el motor compatible con OpenAI
 
 
 class VersionEndpointTests(unittest.TestCase):

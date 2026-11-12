@@ -54,6 +54,11 @@ class GenerateClaudeTests(unittest.TestCase):
             if previo is not None:
                 os.environ["ANTHROPIC_API_KEY"] = previo
 
+    def test_con_sin_internet_no_conecta(self):
+        with fake_api() as url:
+            with self.assertRaisesRegex(ValueError, "sin-internet"):
+                modelo.generate_claude("hola", "claude-sonnet-5-5", api_key="k", url=url, sin_internet=True)
+
     def test_un_error_http_se_convierte_en_valueerror(self):
         with fake_api(status=500, body={"error": "boom"}) as url:
             with self.assertRaises(ValueError):

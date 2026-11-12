@@ -210,6 +210,9 @@ tr:hover td { background: var(--selection); }
 .empty-results { color: var(--muted); font-size: 14px; padding: 45px 0; }
 .model-choice { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; font-size: 12px; color: var(--muted); }
 .model-choice select { width: auto; max-width: min(340px, 100%); min-height: 34px; padding: 6px 8px; font-size: 12px; }
+.model-choice input { width: min(240px, 100%); min-height: 34px; padding: 6px 8px; font-size: 12px; }
+.model-choice.ia-url input { width: min(340px, 100%); }
+.ia-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-top: 12px; }
 .inventory-tools .model-hint { flex-basis: 100%; }
 .inventory-tools .actions { flex-shrink: 1; min-width: 0; }  /* con el desplegable de modelo, salta de línea en vez de desbordar */
 .priority-list { list-style: none; margin: 18px 0 0; padding: 0; border-top: 1px solid var(--line); }
