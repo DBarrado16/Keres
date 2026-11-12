@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from dedalo import escaneo, parser, targets
+from keres import escaneo, parser, targets
 
 # Cambiar os.name a "posix" en Windows rompe pathlib: se sustituye solo el os del módulo.
 POSIX = SimpleNamespace(name="posix", environ=os.environ)
@@ -224,7 +224,7 @@ class LimpiarHostsTests(unittest.TestCase):
         h = parser.Host(ip="10.0.0.3", ports={n: parser.Port(n) for n in range(1, 1001)})
         out = escaneo.limpiar_hosts([h], puertos_sondeados=1000)[0]
         self.assertEqual(out.ports, {})
-        self.assertIn({"id": "dedalo-todos-los-puertos",
+        self.assertIn({"id": "keres-todos-los-puertos",
                        "output": "responde en todos los puertos (1000 abiertos)"}, out.scripts)
 
     def test_host_normal_conserva_sus_puertos(self):

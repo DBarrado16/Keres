@@ -2,7 +2,7 @@
 
 Ejecutar desde la raíz: python -m tests.integration_local
 Conserva los resultados en pruebas_locales/ para poder abrir el visor. Con
-DEDALO_CONSERVAR_SALIDA=RUTA (carpeta que aún no exista) copia además ahí la salida
+KERES_CONSERVAR_SALIDA=RUTA (carpeta que aún no exista) copia además ahí la salida
 de la captura, recién comprobada.
 
 La web de 127.0.0.1 carga una imagen de 240.0.0.1:81, fuera del alcance de la prueba
@@ -28,7 +28,7 @@ import threading
 import time
 import urllib.request
 
-from dedalo import gowitness, report, views
+from keres import gowitness, report, views
 
 ROOT = Path(__file__).resolve().parent.parent
 # Recurso fuera del alcance 127.0.0.0/8 de la prueba y no público (240.0.0.0/4, reservada
@@ -52,7 +52,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 <style>body{{font:20px system-ui;background:#101827;color:#dce8ff;margin:70px}}
 main{{max-width:850px;padding:44px;border:1px solid #30425f;border-radius:20px}}
 small{{color:#66d9ba}}h1{{font-size:46px}}code{{color:#9bbfff}}</style>
-<main><small>DEDALO / PRUEBA LOCAL</small><h1>Captura {self.server.name} correcta</h1>
+<main><small>KERES / PRUEBA LOCAL</small><h1>Captura {self.server.name} correcta</h1>
 <p>Esta página permite comprobar la captura y su asociación con la IP.</p>
 <p><code>{self.server.server_address[0]}</code></p>
 <p>{'Certificado autofirmado de pruebas.' if self.server.name == 'HTTPS' else 'Redirección HTTP resuelta hasta /portal.'}</p>{recurso}</main></html>""".encode()
@@ -77,7 +77,7 @@ def server(host, preferred, name):
 
 
 def run(arguments, log, expected=0):
-    result = subprocess.run([sys.executable, "-m", "dedalo", *arguments],
+    result = subprocess.run([sys.executable, "-m", "keres", *arguments],
                             cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
                             errors="replace", timeout=180, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     log.write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -189,7 +189,7 @@ def main():
         outside = [line for line in proxy_lines if line["destino"] == CORTE_ESPERADO["destino"]]
         assert outside and all(line.get("motivo") == "fuera_de_alcance" and "fallo" not in line
                                for line in outside), outside
-        if keep := os.environ.get("DEDALO_CONSERVAR_SALIDA"):
+        if keep := os.environ.get("KERES_CONSERVAR_SALIDA"):
             shutil.copytree(output, keep)   # falla si la carpeta ya existe: no se mezcla con otra
             print(f"Salida copiada en {keep}", flush=True)
         run(args, destination / "repeticion.log", expected=1)

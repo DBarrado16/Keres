@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from dedalo import redes
+from keres import redes
 
 IPCONFIG = """
 Adaptador de Ethernet Ethernet:
@@ -39,7 +39,7 @@ class RedesTests(unittest.TestCase):
         self.assertEqual(redes.cidrs(IPCONFIG_ACENTOS_ROTOS), ["192.168.1.0/24"])
 
     def test_detectar_returns_empty_when_the_command_fails(self):
-        with patch("dedalo.redes._ejecutar", side_effect=OSError("no ipconfig")):
+        with patch("keres.redes._ejecutar", side_effect=OSError("no ipconfig")):
             self.assertEqual(redes.detectar(), [])
 
 

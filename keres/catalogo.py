@@ -1,6 +1,6 @@
 """Catálogo curado de credenciales por defecto: fichero versionado volcado a SQLite.
 
-La fuente de verdad es dedalo/datos/credenciales.json (revisable en git, licencia auditable).
+La fuente de verdad es keres/datos/credenciales.json (revisable en git, licencia auditable).
 Al arrancar se vuelca a la tabla credencial_catalogo; se recarga solo si el fichero cambió.
 No contacta con nada.
 """

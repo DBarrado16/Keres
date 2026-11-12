@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from dedalo import cli, gowitness, parser, report, targets, views
+from keres import cli, gowitness, parser, report, targets, views
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -139,11 +139,11 @@ class WorkflowTests(unittest.TestCase):
         for host, local in (("127.0.0.1", True), ("::1", True), ("localhost", True), ("LocalHost", True),
                             ("0.0.0.0", False), ("192.168.1.5", False), ("mi-equipo", False)):
             self.assertEqual(cli.only_this_machine(host), local, host)
-        with patch("dedalo.report.load_manifest", return_value={}), \
-                patch("dedalo.views.select_groups", return_value=[]), \
-                patch("dedalo.views.prepare_view", return_value=Path("vista")), \
-                patch("dedalo.gowitness.find_gowitness", return_value="fake"), \
-                patch("dedalo.gowitness.serve") as serve:
+        with patch("keres.report.load_manifest", return_value={}), \
+                patch("keres.views.select_groups", return_value=[]), \
+                patch("keres.views.prepare_view", return_value=Path("vista")), \
+                patch("keres.gowitness.find_gowitness", return_value="fake"), \
+                patch("keres.gowitness.serve") as serve:
             code, output = self.call(["ver", "salida", "--host", "0.0.0.0"])
         self.assertEqual(code, 0, output)
         serve.assert_called_once()
@@ -152,7 +152,7 @@ class WorkflowTests(unittest.TestCase):
     def test_dry_run_has_no_files_or_gowitness(self):
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "salida"
-            with patch("dedalo.gowitness.find_gowitness", side_effect=AssertionError("No ejecutar")):
+            with patch("keres.gowitness.find_gowitness", side_effect=AssertionError("No ejecutar")):
                 code, output = self.call(self.arguments(destination) + ["--simular"])
             self.assertEqual(code, 0)
             self.assertIn("4 URLs en 3 subredes", output)
@@ -164,14 +164,14 @@ class WorkflowTests(unittest.TestCase):
         def collect(root, group, error):
             group.update(capturas=1, sin_captura=0, resultados=[])
         fake = {"u": {"url": "https://10.10.5.10/", "final_url": "https://10.10.5.10/x", "filename": "a.png"}}
-        return (patch("dedalo.cli.gowitness.find_gowitness", return_value="gw"),
-                patch("dedalo.cli.gowitness.find_chrome", return_value="chrome"),
-                patch("dedalo.cli.gowitness.scan_subnet", side_effect=scan),
-                patch("dedalo.cli.gowitness.retry_candidates", return_value=[]),
-                patch("dedalo.cli.gowitness.read_results", return_value=fake),
-                patch("dedalo.cli.gowitness.screenshot_path", side_effect=lambda d, f: Path(d) / f),
-                patch("dedalo.cli.report.collect_group", side_effect=collect),
-                patch("dedalo.cli.barra.componer", side_effect=componer))
+        return (patch("keres.cli.gowitness.find_gowitness", return_value="gw"),
+                patch("keres.cli.gowitness.find_chrome", return_value="chrome"),
+                patch("keres.cli.gowitness.scan_subnet", side_effect=scan),
+                patch("keres.cli.gowitness.retry_candidates", return_value=[]),
+                patch("keres.cli.gowitness.read_results", return_value=fake),
+                patch("keres.cli.gowitness.screenshot_path", side_effect=lambda d, f: Path(d) / f),
+                patch("keres.cli.report.collect_group", side_effect=collect),
+                patch("keres.cli.barra.componer", side_effect=componer))
 
     def test_capture_burns_the_url_bar_and_forces_png(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -189,9 +189,9 @@ class WorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "salida"
             empty = {"LOCALAPPDATA": temporary, "ProgramFiles": temporary, "ProgramFiles(x86)": temporary}
-            with patch.dict(os.environ, empty), patch("dedalo.gowitness.shutil.which", return_value=None), \
-                    patch("dedalo.cli.gowitness.find_gowitness", return_value="gw"), \
-                    patch("dedalo.cli.gowitness.scan_subnet", side_effect=AssertionError("no debe conectar")):
+            with patch.dict(os.environ, empty), patch("keres.gowitness.shutil.which", return_value=None), \
+                    patch("keres.cli.gowitness.find_gowitness", return_value="gw"), \
+                    patch("keres.cli.gowitness.scan_subnet", side_effect=AssertionError("no debe conectar")):
                 code, output = self.call(self.arguments(destination))
             self.assertNotEqual(code, 0)
             self.assertIn("--chrome", output)                  # dice cómo indicarlo
@@ -213,7 +213,7 @@ class WorkflowTests(unittest.TestCase):
             destination = Path(temporary)
             marker = destination / "keep.txt"
             marker.write_text("original")
-            with patch("dedalo.gowitness.find_gowitness", return_value="fake"), patch("dedalo.gowitness.find_chrome", return_value="fake"):
+            with patch("keres.gowitness.find_gowitness", return_value="fake"), patch("keres.gowitness.find_chrome", return_value="fake"):
                 code, output = self.call(self.arguments(destination))
             self.assertEqual(code, 1)
             self.assertIn("no está vacía", output)
@@ -226,7 +226,7 @@ class WorkflowTests(unittest.TestCase):
             def scan(binary, directory, urls, opts):
                 (Path(directory) / "urls.txt").write_text("\n".join(urls))
                 fake_database(directory, urls[:1])
-            with patch("dedalo.gowitness.find_gowitness", return_value="fake"), patch("dedalo.gowitness.find_chrome", return_value="fake"), patch("dedalo.gowitness.scan_subnet", side_effect=scan):
+            with patch("keres.gowitness.find_gowitness", return_value="fake"), patch("keres.gowitness.find_chrome", return_value="fake"), patch("keres.gowitness.scan_subnet", side_effect=scan):
                 code, output = self.call(self.arguments(destination))
             self.assertEqual(code, 3, output)
             data = report.load_manifest(destination)
@@ -270,9 +270,9 @@ class WorkflowTests(unittest.TestCase):
         return scan
 
     def run_with(self, destination, scan, extra=(), binary="fake"):
-        with patch("dedalo.gowitness.find_gowitness", return_value=binary), \
-                patch("dedalo.gowitness.find_chrome", return_value="fake"), \
-                patch("dedalo.gowitness.scan_subnet", side_effect=scan):
+        with patch("keres.gowitness.find_gowitness", return_value=binary), \
+                patch("keres.gowitness.find_chrome", return_value="fake"), \
+                patch("keres.gowitness.scan_subnet", side_effect=scan):
             return self.call(self.arguments(destination) + list(extra))
 
     def test_an_exclusion_made_during_the_capture_is_honoured_before_the_next_connection(self):
@@ -477,7 +477,7 @@ class WorkflowTests(unittest.TestCase):
             stdout.write(LEAKLESS_BLOCKED)
             raise subprocess.CalledProcessError(1, command)
         opts = {"threads": 1, "timeout": 5, "delay": 0, "format": "png"}
-        with tempfile.TemporaryDirectory() as temporary, patch("dedalo.gowitness.subprocess.run", side_effect=run):
+        with tempfile.TemporaryDirectory() as temporary, patch("keres.gowitness.subprocess.run", side_effect=run):
             with self.assertRaises(gowitness.GorodBlocked) as caught:
                 gowitness.scan_subnet("gowitness", temporary, ["http://10.0.0.1/"], {**opts, "driver": "gorod"})
             self.assertEqual(caught.exception.reason, LEAKLESS_REASON)
@@ -491,7 +491,7 @@ class WorkflowTests(unittest.TestCase):
         def run(command, **kwargs):
             ordenes.append(command)
         opts = {"threads": 1, "timeout": 5, "delay": 0, "format": "png", "driver": "chromedp"}
-        with tempfile.TemporaryDirectory() as temporary, patch("dedalo.gowitness.subprocess.run", side_effect=run):
+        with tempfile.TemporaryDirectory() as temporary, patch("keres.gowitness.subprocess.run", side_effect=run):
             gowitness.scan_subnet("gowitness", temporary, ["http://10.0.0.1/"], {**opts, "proxy": "http://127.0.0.1:9"})
             gowitness.scan_subnet("gowitness", temporary, ["http://10.0.0.1/"], opts)
         con_proxy, sin_proxy = ordenes
@@ -501,7 +501,7 @@ class WorkflowTests(unittest.TestCase):
 
     def _proxy_espiado(self, instancias):
         """Proxy real (solo escucha en 127.0.0.1) que anota sus instancias, su registro y si se paró."""
-        from dedalo import proxy as modulo
+        from keres import proxy as modulo
         class Espiado(modulo.Proxy):
             def __init__(self, *a, **k):
                 super().__init__(*a, **k)
@@ -510,7 +510,7 @@ class WorkflowTests(unittest.TestCase):
             def parar(self):
                 self.parado = True
                 super().parar()
-        return patch("dedalo.cli.proxy.Proxy", Espiado)
+        return patch("keres.cli.proxy.Proxy", Espiado)
 
     def test_capture_usa_el_proxy_en_cada_pasada(self):
         for falla in (False, True):
@@ -523,13 +523,13 @@ class WorkflowTests(unittest.TestCase):
                 def collect(root, group, error):
                     group.update(capturas=0, sin_captura=0, resultados=[])
                 with self._proxy_espiado(instancias), \
-                        patch("dedalo.cli.gowitness.find_gowitness", return_value="gw"), \
-                        patch("dedalo.cli.gowitness.find_chrome", return_value="chrome"), \
-                        patch("dedalo.cli.gowitness.scan_subnet", side_effect=scan), \
-                        patch("dedalo.cli.gowitness.scheme_candidates", return_value=["https://10.10.5.10/"]), \
-                        patch("dedalo.cli.gowitness.retry_candidates", return_value=["https://10.10.5.10/"]), \
-                        patch("dedalo.cli.gowitness.read_results", return_value={}), \
-                        patch("dedalo.cli.report.collect_group", side_effect=collect):
+                        patch("keres.cli.gowitness.find_gowitness", return_value="gw"), \
+                        patch("keres.cli.gowitness.find_chrome", return_value="chrome"), \
+                        patch("keres.cli.gowitness.scan_subnet", side_effect=scan), \
+                        patch("keres.cli.gowitness.scheme_candidates", return_value=["https://10.10.5.10/"]), \
+                        patch("keres.cli.gowitness.retry_candidates", return_value=["https://10.10.5.10/"]), \
+                        patch("keres.cli.gowitness.read_results", return_value={}), \
+                        patch("keres.cli.report.collect_group", side_effect=collect):
                     self.call(self.arguments(destination) + ["--sin-barra-url"])
                 self.assertEqual(len(instancias), 1)
                 self.assertTrue(instancias[0].parado)                  # también si scan_subnet lanza
@@ -545,16 +545,16 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(registro.parent, directorio)        # el registro es de la carpeta de la subred
 
     def test_capture_en_consola_corta_lo_no_planificado(self):
-        from dedalo import proxy as modulo
+        from keres import proxy as modulo
         with tempfile.TemporaryDirectory() as temporary:
             destination, instancias = Path(temporary) / "salida", []
             excluir = Path(temporary) / "excluir.txt"
             excluir.write_text("10.99.99.99\n", encoding="utf-8")
             with self._proxy_espiado(instancias), \
-                    patch("dedalo.cli.gowitness.find_gowitness", return_value="gw"), \
-                    patch("dedalo.cli.gowitness.find_chrome", return_value="chrome"), \
-                    patch("dedalo.cli.gowitness.scan_subnet"), \
-                    patch("dedalo.cli.gowitness.read_results", return_value={}):
+                    patch("keres.cli.gowitness.find_gowitness", return_value="gw"), \
+                    patch("keres.cli.gowitness.find_chrome", return_value="chrome"), \
+                    patch("keres.cli.gowitness.scan_subnet"), \
+                    patch("keres.cli.gowitness.read_results", return_value={}):
                 self.call(self.arguments(destination) + ["--sin-barra-url", "--excluir", str(excluir)])
             alcance = instancias[0]._alcance.actual()
             self.assertEqual(modulo.decidir("192.168.77.7", alcance), modulo.FUERA)   # privada no planificada
@@ -662,7 +662,7 @@ class WorkflowTests(unittest.TestCase):
     def test_failed_binary_continues_other_groups(self):
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "salida"
-            with patch("dedalo.gowitness.find_gowitness", return_value="fake"), patch("dedalo.gowitness.find_chrome", return_value="fake"), patch("dedalo.gowitness.scan_subnet", side_effect=subprocess.CalledProcessError(1, ["fake"])) as scanner:
+            with patch("keres.gowitness.find_gowitness", return_value="fake"), patch("keres.gowitness.find_chrome", return_value="fake"), patch("keres.gowitness.scan_subnet", side_effect=subprocess.CalledProcessError(1, ["fake"])) as scanner:
                 code, _ = self.call(self.arguments(destination))
             self.assertEqual(code, 1)
             self.assertEqual(scanner.call_count, 3)
@@ -672,7 +672,7 @@ class WorkflowTests(unittest.TestCase):
     def test_interruption_keeps_pending_rows(self):
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "salida"
-            with patch("dedalo.gowitness.find_gowitness", return_value="fake"), patch("dedalo.gowitness.find_chrome", return_value="fake"), patch("dedalo.gowitness.scan_subnet", side_effect=KeyboardInterrupt):
+            with patch("keres.gowitness.find_gowitness", return_value="fake"), patch("keres.gowitness.find_chrome", return_value="fake"), patch("keres.gowitness.scan_subnet", side_effect=KeyboardInterrupt):
                 code, _ = self.call(self.arguments(destination))
             self.assertEqual(code, 130)
             data = report.load_manifest(destination)
@@ -753,7 +753,7 @@ class WorkflowTests(unittest.TestCase):
     def test_edge_does_not_inherit_compatibility_layer(self):
         with tempfile.TemporaryDirectory() as temporary:
             with patch.dict(os.environ, {"__COMPAT_LAYER": "DetectorsAppHealth"}):
-                with patch("dedalo.gowitness.subprocess.run") as run:
+                with patch("keres.gowitness.subprocess.run") as run:
                     gowitness.scan_subnet("fake", temporary, ["http://127.0.0.1/"], {
                         "threads": 1, "timeout": 5, "delay": 0, "format": "png", "chrome": "msedge.exe",
                     })
@@ -800,8 +800,8 @@ class ManifestWriteTests(unittest.TestCase):
 
     def test_replace_gives_up_if_the_file_stays_locked(self):
         with tempfile.TemporaryDirectory() as temporary, \
-                patch("dedalo.report.os.replace", side_effect=PermissionError("ocupado")) as replace, \
-                patch("dedalo.report.time.sleep"):
+                patch("keres.report.os.replace", side_effect=PermissionError("ocupado")) as replace, \
+                patch("keres.report.time.sleep"):
             with self.assertRaises(PermissionError):
                 report.replace(Path(temporary) / "a", Path(temporary) / "b", attempts=3)
         self.assertEqual(replace.call_count, 3 if os.name == "nt" else 1)

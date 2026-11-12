@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from dedalo import catalogo, db
+from keres import catalogo, db
 
 
 class CatalogoTests(unittest.TestCase):

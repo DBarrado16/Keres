@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from dedalo import gowitness
+from keres import gowitness
 
 
 def build_gowitness_db(path, url, tls=None):

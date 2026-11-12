@@ -2,7 +2,7 @@ import json
 import re
 import unittest
 
-from dedalo import fingerprint
+from keres import fingerprint
 
 
 def datos(headers=None, titulo="Panel", tecnologias=None, html="<html></html>", tls=None, favicon=None):

@@ -11,7 +11,7 @@ import unittest
 import urllib.error
 from unittest.mock import patch
 
-from dedalo import modelo
+from keres import modelo
 
 
 class FakeResponse(io.BytesIO):
@@ -27,7 +27,7 @@ def answering(body):
 
 
 def sin_clave():
-    """El entorno sin DEDALO_IA_CLAVE, para que el de quien ejecuta los tests no se cuele."""
+    """El entorno sin KERES_IA_CLAVE, para que el de quien ejecuta los tests no se cuele."""
     return patch.dict(os.environ, {k: v for k, v in os.environ.items() if k != modelo.CLAVE_IA_ENV}, clear=True)
 
 
@@ -300,7 +300,7 @@ class ModelTests(unittest.TestCase):
 
 
 class StartOllamaTests(unittest.TestCase):
-    """El lanzador de un clic arranca Ollama si hace falta (dedalo web --arrancar-ollama)."""
+    """El lanzador de un clic arranca Ollama si hace falta (keres web --arrancar-ollama)."""
 
     def test_answers_says_whether_the_server_responds_and_only_asks_this_machine(self):
         with answering(json.dumps({"data": []}).encode()):
@@ -343,7 +343,7 @@ class StartOllamaTests(unittest.TestCase):
         self.assertFalse(started)
         self.assertIn("No se pudo arrancar Ollama", message)
 
-    def test_ollama_listens_where_dedalo_will_look_for_it(self):
+    def test_ollama_listens_where_keres_will_look_for_it(self):
         for host, address in (("http://[::1]:11434", "[::1]:11434"), ("http://localhost", "localhost:80"),
                               ("http://127.0.0.1:9999", "127.0.0.1:9999")):
             with self.subTest(host=host), patch.object(modelo, "answers", side_effect=[False, True]), \

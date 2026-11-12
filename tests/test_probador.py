@@ -7,8 +7,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from dedalo import probador
-from tests.test_dedalo import ROOT
+from keres import probador
+from tests.test_keres import ROOT
 
 
 class Panel(BaseHTTPRequestHandler):
@@ -119,6 +119,6 @@ class ProbadorTests(unittest.TestCase):
             self.assertTrue(probador.probar("127.0.0.1", self.objetivo("http-basic", puerto, "admin", "admin", https=True)))
 
     def test_ftp_true_with_the_right_password_false_with_the_wrong_one(self):
-        with patch("dedalo.probador.ftplib.FTP", FakeFTP):
+        with patch("keres.probador.ftplib.FTP", FakeFTP):
             self.assertTrue(probador.probar("127.0.0.1", self.objetivo("ftp", 21, "ftp", "ftp")))
             self.assertFalse(probador.probar("127.0.0.1", self.objetivo("ftp", 21, "ftp", "malo")))

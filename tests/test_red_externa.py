@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from dedalo import auditoria, cve, db, exploits, internet
+from keres import auditoria, cve, db, exploits, internet
 
 
 class _Servidor:

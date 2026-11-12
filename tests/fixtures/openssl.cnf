@@ -3,6 +3,6 @@ distinguished_name = dn
 x509_extensions = v3
 prompt = no
 [dn]
-CN = dedalo-local-test
+CN = keres-local-test
 [v3]
 subjectAltName = IP:127.0.0.1, IP:127.0.1.1

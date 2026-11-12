@@ -69,7 +69,7 @@ def comprobar_longitud(carpeta: Path, holgura: int) -> None:
     largo = len(str(Path(carpeta).resolve()))
     if largo + holgura > 259 and not rutas_largas_activadas():
         raise ValueError(
-            f"La carpeta {carpeta} es demasiado larga para Windows ({largo} caracteres): con lo que Dédalo "
+            f"La carpeta {carpeta} es demasiado larga para Windows ({largo} caracteres): con lo que Keres "
             f"crea dentro, las capturas pasarían del límite de 260. Usa una ruta de {259 - holgura} caracteres "
             "como mucho o activa las rutas largas de Windows (LongPathsEnabled).")
 

@@ -19,9 +19,9 @@ import urllib.error
 import urllib.request
 import zipfile
 
-from dedalo import auditoria, cli, cve, escaneo, favicones, gowitness, report, web
-from dedalo.web import PortalStore, PortalServer
-from tests.test_dedalo import LEAKLESS_REASON, ROOT, blocked_gorod, fake_database
+from keres import auditoria, cli, cve, escaneo, favicones, gowitness, report, web
+from keres.web import PortalStore, PortalServer
+from tests.test_keres import LEAKLESS_REASON, ROOT, blocked_gorod, fake_database
 from tests.test_gowitness_fingerprint import build_gowitness_db
 
 
@@ -56,7 +56,7 @@ def payload():
 class PortalTests(unittest.TestCase):
     def setUp(self):
         # Sin red en los tests: la descarga de KEV y Exploit-DB se simula (se prueba aparte, en test_red_externa).
-        parche = patch("dedalo.web.exploits.actualizar_fuentes")
+        parche = patch("keres.web.exploits.actualizar_fuentes")
         self.fuentes = parche.start()
         self.addCleanup(parche.stop)
         self.temp = tempfile.TemporaryDirectory()
@@ -80,7 +80,7 @@ class PortalTests(unittest.TestCase):
         self.temp.cleanup()
 
     def request(self, route, data=None, headers=None):
-        values = {"Content-Type": "application/json", "X-Dedalo-Token": self.store.token}
+        values = {"Content-Type": "application/json", "X-Keres-Token": self.store.token}
         values.update(headers or {})
         request = urllib.request.Request(self.url + route, data=json.dumps(data).encode() if data is not None else None, headers=values)
         try:
@@ -107,7 +107,7 @@ class PortalTests(unittest.TestCase):
         self.assertTrue((self.store.directory(job_id) / "entradas" / "nmap-00.txt").is_file())
 
     def test_upload_preview_is_persistent_and_does_not_capture(self):
-        with patch("dedalo.web.subprocess.run") as run:
+        with patch("keres.web.subprocess.run") as run:
             job = self.create()
             self.assertEqual(job["total"], 3)
             self.assertEqual(job["subredes"], 2)
@@ -164,7 +164,7 @@ class PortalTests(unittest.TestCase):
     def test_delete_rejects_active_jobs_and_requires_same_origin_token(self):
         job = self.create()
         route = "/api/jobs/" + job["id"] + "/delete"
-        for headers in ({"X-Dedalo-Token": "wrong"}, {"Origin": "https://example.org"}):
+        for headers in ({"X-Keres-Token": "wrong"}, {"Origin": "https://example.org"}):
             self.assertEqual(self.request(route, {}, headers)[0], 403)
         self.assertEqual(self.request(route)[0], 404)
         for state in ("en_cola", "en_curso", "deteniendo"):
@@ -178,7 +178,7 @@ class PortalTests(unittest.TestCase):
         job, other = self.create(), self.create()
         route = "/api/jobs/" + job["id"] + "/delete"
         other_directory = self.store.directory(other["id"])
-        with patch.object(self.store, "directory", return_value=other_directory), patch("dedalo.web.shutil.rmtree") as remove:
+        with patch.object(self.store, "directory", return_value=other_directory), patch("keres.web.shutil.rmtree") as remove:
             self.assertEqual(self.request(route, {})[0], 400)
             remove.assert_not_called()
         with patch.object(Path, "rename", side_effect=PermissionError("Archivo ocupado")):
@@ -189,7 +189,7 @@ class PortalTests(unittest.TestCase):
         job = self.create()
         directory = self.store.directory(job["id"])
         route = "/api/jobs/" + job["id"] + "/delete"
-        with patch("dedalo.web.auditoria.delete_execution", side_effect=sqlite3.OperationalError("database is locked")):
+        with patch("keres.web.auditoria.delete_execution", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.request(route, {})[0], 500)
         # Sin borrar de la base no se borra nada, y se puede reintentar.
         self.assert_whole(job["id"])
@@ -199,7 +199,7 @@ class PortalTests(unittest.TestCase):
 
     def test_a_delete_that_cannot_remove_the_folder_tells_the_browser(self):
         job = self.create()
-        with patch("dedalo.web.shutil.rmtree", side_effect=PermissionError("Archivo ocupado")), \
+        with patch("keres.web.shutil.rmtree", side_effect=PermissionError("Archivo ocupado")), \
                 redirect_stderr(io.StringIO()):
             status, content = self.request("/api/jobs/" + job["id"] + "/delete", {})
         self.assertEqual(status, 200, content)
@@ -224,7 +224,7 @@ class PortalTests(unittest.TestCase):
             return rename(path, target)
 
         with patch.object(Path, "rename", fails_going_back), \
-                patch("dedalo.web.auditoria.delete_execution", side_effect=sqlite3.OperationalError("database is locked")):
+                patch("keres.web.auditoria.delete_execution", side_effect=sqlite3.OperationalError("database is locked")):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/delete", {})[0], 500)
         self.assertFalse(self.store.directory(job["id"]).exists())
         self.reopen()
@@ -276,16 +276,16 @@ class PortalTests(unittest.TestCase):
 
     def analyse(self, job_id, model):
         """Lanza el análisis con un modelo falso y espera a que termine."""
-        with patch("dedalo.web.modelo.generate", side_effect=model):
+        with patch("keres.web.modelo.generate", side_effect=model):
             status, content = self.request("/api/jobs/" + job_id + "/analizar", {})
             self.assertEqual(status, 202, content)
             return self.settled(job_id)
 
     def test_analysis_requires_the_session_token_and_same_origin(self):
         job = self.create()
-        with patch("dedalo.web.modelo.generate") as model:
+        with patch("keres.web.modelo.generate") as model:
             for route in ("analizar", "detener-analisis"):
-                for headers in ({"X-Dedalo-Token": "wrong"}, {"Origin": "https://example.org"}):
+                for headers in ({"X-Keres-Token": "wrong"}, {"Origin": "https://example.org"}):
                     with self.subTest(route=route, headers=headers):
                         self.assertEqual(self.request("/api/jobs/" + job["id"] + "/" + route, {}, headers)[0], 403)
             self.assertIsNone(self.store.detail(job["id"])["analisis"])
@@ -293,13 +293,13 @@ class PortalTests(unittest.TestCase):
 
     def test_the_portal_lists_the_models_of_the_ai_server(self):
         models = [{"nombre": "fsec-analyst:latest"}]
-        with patch("dedalo.web.modelo.list_models", return_value=models) as listed:
+        with patch("keres.web.modelo.list_models", return_value=models) as listed:
             status, content = self.request("/api/modelos")
         self.assertEqual((status, json.loads(content)), (200, {"modelos": models, "error": ""}))
         listed.assert_called_once_with(web.modelo.IA_URL, aceptado="", sin_internet=False)
 
     def test_the_model_list_explains_when_the_server_does_not_answer(self):
-        with patch("dedalo.web.modelo.list_models", side_effect=ValueError("No se pudo hablar con el servidor de IA")):
+        with patch("keres.web.modelo.list_models", side_effect=ValueError("No se pudo hablar con el servidor de IA")):
             status, content = self.request("/api/modelos")
         self.assertEqual((status, json.loads(content)["modelos"], json.loads(content)["error"]),
                          (200, [], "No se pudo hablar con el servidor de IA"))
@@ -313,7 +313,7 @@ class PortalTests(unittest.TestCase):
 
         status, content = self.request("/api/ia-config", {"modelo": "qwen3:8b"})
         self.assertEqual((status, json.loads(content)["modelo"]), (200, "qwen3:8b"))
-        with patch("dedalo.web.modelo.generate", side_effect=model):
+        with patch("keres.web.modelo.generate", side_effect=model):
             status, content = self.request("/api/jobs/" + job["id"] + "/analizar", {})
             self.assertEqual(status, 202, content)
             self.settled(job["id"])
@@ -330,7 +330,7 @@ class PortalTests(unittest.TestCase):
 
     def credential_probe(self, resultado):
         """Prueba de credenciales falsa, sin red: `resultado(ip, objetivo) -> bool`."""
-        return patch("dedalo.web.probador.probar", side_effect=resultado)
+        return patch("keres.web.probador.probar", side_effect=resultado)
 
     def settled_credentials(self, job_id):
         """Espera a que la prueba de credenciales deje de estar en marcha y devuelve el detalle."""
@@ -344,9 +344,9 @@ class PortalTests(unittest.TestCase):
 
     def test_credential_test_needs_the_token_and_same_origin(self):
         job = self.create()
-        with patch("dedalo.web.probador.probar") as probar:
+        with patch("keres.web.probador.probar") as probar:
             for route in ("probar-credenciales", "detener-credenciales"):
-                for headers in ({"X-Dedalo-Token": "wrong"}, {"Origin": "https://example.org"}):
+                for headers in ({"X-Keres-Token": "wrong"}, {"Origin": "https://example.org"}):
                     self.assertEqual(self.request("/api/jobs/" + job["id"] + "/" + route, {}, headers)[0], 403)
             self.assertIsNone(self.store.detail(job["id"])["credenciales"])
         probar.assert_not_called()
@@ -369,7 +369,7 @@ class PortalTests(unittest.TestCase):
         self.store.jobs[job["id"]]["estado"] = "preparada"
 
     def test_a_broken_catalog_does_not_stop_the_portal(self):
-        with patch("dedalo.web.catalogo.cargar", side_effect=ValueError("catálogo roto")), redirect_stderr(io.StringIO()):
+        with patch("keres.web.catalogo.cargar", side_effect=ValueError("catálogo roto")), redirect_stderr(io.StringIO()):
             self.reopen()  # _load vuelve a correr al reabrir el portal
         self.assertEqual(self.request("/api/jobs")[0], 200)  # el portal sigue en pie
 
@@ -397,7 +397,7 @@ class PortalTests(unittest.TestCase):
                 started.set(); release.wait(10)
             return False
 
-        with patch("dedalo.web.probador.probar", side_effect=probar):
+        with patch("keres.web.probador.probar", side_effect=probar):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/probar-credenciales", {})[0], 202)
             started.wait(10)  # está conectando al primer host
             self.store.update_audit(self.audit["id"], {"nombre": "Cliente de prueba", "incluir": "10.10.0.0/17", "excluir": "10.10.1.2"})
@@ -409,9 +409,9 @@ class PortalTests(unittest.TestCase):
 
     def test_discovery_needs_the_token_and_same_origin(self):
         job = self.create()
-        with patch("dedalo.web.descubrimiento.sweep") as sweep:
+        with patch("keres.web.descubrimiento.sweep") as sweep:
             for route in ("descubrir", "detener-descubrimiento"):
-                for headers in ({"X-Dedalo-Token": "wrong"}, {"Origin": "https://example.org"}):
+                for headers in ({"X-Keres-Token": "wrong"}, {"Origin": "https://example.org"}):
                     self.assertEqual(self.request("/api/jobs/" + job["id"] + "/" + route, {}, headers)[0], 403)
             self.assertIsNone(self.store.detail(job["id"])["descubrimiento"])
         sweep.assert_not_called()
@@ -425,7 +425,7 @@ class PortalTests(unittest.TestCase):
         job = self.create()
         def sweep(addresses, mode, domain="", *, scope=None, timeout=2.0, delay=0.0, workers=4, stop=None, progress=None):
             return [{"ip": a, "encontrado": True, "nombre": "host-" + a.split(".")[-1], "detalle": "", "error": ""} for a in addresses[:1]]
-        with patch("dedalo.web.descubrimiento.sweep", side_effect=sweep):
+        with patch("keres.web.descubrimiento.sweep", side_effect=sweep):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/descubrir", {"modo": "nombres"})[0], 202)
             detail = self.settled_discovery(job["id"])
         self.assertEqual(detail["descubrimiento"]["estado"], "completa")
@@ -443,8 +443,8 @@ class PortalTests(unittest.TestCase):
                 if len(consultados) == 1:
                     started.set(); release.wait(10)
             return [{"ip": ip, "encontrado": False, "nombre": "", "detalle": "", "error": ""} for ip in consultados]
-        with patch("dedalo.web.descubrimiento.sweep", side_effect=sweep), \
-                patch("dedalo.web.descubrimiento.expand", return_value=["10.10.0.1", "10.10.0.2"]):
+        with patch("keres.web.descubrimiento.sweep", side_effect=sweep), \
+                patch("keres.web.descubrimiento.expand", return_value=["10.10.0.1", "10.10.0.2"]):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/descubrir", {"modo": "servidores"})[0], 202)
             started.wait(10)
             self.store.update_audit(self.audit["id"], {"nombre": "Cliente de prueba", "incluir": "10.10.0.0/17", "excluir": "10.10.0.2"})
@@ -453,13 +453,13 @@ class PortalTests(unittest.TestCase):
         self.assertNotIn("10.10.0.2", consultados)
 
     def test_networks_route_lists_detected_subnets(self):
-        with patch("dedalo.web.redes.detectar", return_value=["10.30.4.0/24"]):
+        with patch("keres.web.redes.detectar", return_value=["10.30.4.0/24"]):
             status, content = self.request("/api/redes")
         self.assertEqual((status, json.loads(content)), (200, {"redes": ["10.30.4.0/24"]}))
 
     def test_a_sweep_error_ends_the_discovery_in_error(self):
         job = self.create()
-        with patch("dedalo.web.descubrimiento.sweep", side_effect=ValueError("Dominio inválido: 'x y'")), \
+        with patch("keres.web.descubrimiento.sweep", side_effect=ValueError("Dominio inválido: 'x y'")), \
                 redirect_stderr(io.StringIO()):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/descubrir", {"modo": "servidores"})[0], 202)
             detail = self.settled_discovery(job["id"])
@@ -474,8 +474,8 @@ class PortalTests(unittest.TestCase):
             started.set(); release.wait(10)
             # Como el sweep real: lo que no se consultó por la parada no aparece.
             return [] if stop() else [{"ip": a, "encontrado": True, "nombre": "host", "detalle": "", "error": ""} for a in addresses]
-        with patch("dedalo.web.descubrimiento.sweep", side_effect=sweep), \
-                patch("dedalo.web.descubrimiento.expand", return_value=["10.10.0.1", "10.10.0.2"]):
+        with patch("keres.web.descubrimiento.sweep", side_effect=sweep), \
+                patch("keres.web.descubrimiento.expand", return_value=["10.10.0.1", "10.10.0.2"]):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/descubrir", {"modo": "nombres"})[0], 202)
             self.assertEqual(self.settled_discovery(job["id"])["descubrimiento"]["estado"], "completa")
             started.clear(); release.clear()
@@ -496,7 +496,7 @@ class PortalTests(unittest.TestCase):
 
     def test_catalogo_needs_the_token_and_same_origin(self):
         body = {"producto": "x", "servicio": "ftp", "credenciales": [{"usuario": "a", "clave": "b"}]}
-        for headers in ({"X-Dedalo-Token": "wrong"}, {"Origin": "https://example.org"}):
+        for headers in ({"X-Keres-Token": "wrong"}, {"Origin": "https://example.org"}):
             self.assertEqual(self.request("/api/catalogo", body, headers)[0], 403)
 
     def test_catalogo_adds_a_factory_credential_and_reloads(self):
@@ -516,7 +516,7 @@ class PortalTests(unittest.TestCase):
     def test_progress_counts_the_hosts_already_answered(self):
         job, release = self.create(), threading.Event()
         model = model_waiting_at(2, release)
-        with patch("dedalo.web.modelo.generate", side_effect=model):
+        with patch("keres.web.modelo.generate", side_effect=model):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/analizar", {})[0], 202)
             self.until(lambda: len(model.calls) == 2)
             self.assertEqual(self.store.detail(job["id"])["analisis"]["progreso"], {"hechos": 1, "total": 2})
@@ -529,7 +529,7 @@ class PortalTests(unittest.TestCase):
         job, release = self.create(), threading.Event()
         before = self.analyse(job["id"], model_answering())["prioridades"]
         model = model_waiting_at(1, release, "baja")
-        with patch("dedalo.web.modelo.generate", side_effect=model):
+        with patch("keres.web.modelo.generate", side_effect=model):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/analizar", {})[0], 202)
             self.until(lambda: len(model.calls) == 1)
             status, content = self.request("/api/jobs/" + job["id"] + "/detener-analisis", {})
@@ -543,7 +543,7 @@ class PortalTests(unittest.TestCase):
     def test_a_stop_asked_during_the_last_host_lets_the_analysis_finish(self):
         job, release = self.create(), threading.Event()
         model = model_waiting_at(2, release)  # el segundo de dos hosts es el último
-        with patch("dedalo.web.modelo.generate", side_effect=model):
+        with patch("keres.web.modelo.generate", side_effect=model):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/analizar", {})[0], 202)
             self.until(lambda: len(model.calls) == 2)
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/detener-analisis", {})[0], 200)
@@ -555,7 +555,7 @@ class PortalTests(unittest.TestCase):
         job, release = self.create(), threading.Event()
         model = model_waiting_at(1, release)
         errors = io.StringIO()
-        with patch("dedalo.web.modelo.generate", side_effect=model), redirect_stderr(errors):
+        with patch("keres.web.modelo.generate", side_effect=model), redirect_stderr(errors):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/analizar", {})[0], 202)
             self.until(lambda: len(model.calls) == 1)
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/delete", {})[0], 200)
@@ -574,7 +574,7 @@ class PortalTests(unittest.TestCase):
         first, second, third = self.create(), self.create(), self.create()
         release = threading.Event()
         model = model_waiting_at(1, release)
-        with patch("dedalo.web.modelo.generate", side_effect=model):
+        with patch("keres.web.modelo.generate", side_effect=model):
             for job in (first, second, third):
                 self.assertEqual(self.request("/api/jobs/" + job["id"] + "/analizar", {})[0], 202)
             self.until(lambda: len(model.calls) == 1)
@@ -618,7 +618,7 @@ class PortalTests(unittest.TestCase):
 
         vista = {("10.10.5.10", "tcp", 443): {"codigo_http": 200, "cabeceras": {"Server": "nginx/1.18.0"},
                                               "html": "<h1>Panel</h1><input type='password'>"}}
-        with patch("dedalo.web.auditoria.web_por_servicio", return_value=vista):
+        with patch("keres.web.auditoria.web_por_servicio", return_value=vista):
             self.analyse(job["id"], model)
         prompt = next(p for p in calls if '"10.10.5.10"' in p)
         self.assertIn("nginx/1.18.0", prompt)
@@ -669,8 +669,8 @@ class PortalTests(unittest.TestCase):
                 raise sqlite3.OperationalError("database is locked")
             return real(con, job_id)
 
-        with patch("dedalo.web.auditoria.observed_hosts", side_effect=flaky), \
-                patch("dedalo.web.modelo.generate", side_effect=model_answering()), redirect_stderr(io.StringIO()):
+        with patch("keres.web.auditoria.observed_hosts", side_effect=flaky), \
+                patch("keres.web.modelo.generate", side_effect=model_answering()), redirect_stderr(io.StringIO()):
             for job in (first, second):
                 self.assertEqual(self.request("/api/jobs/" + job["id"] + "/analizar", {})[0], 202)
             deadline = time.monotonic() + 10
@@ -683,7 +683,7 @@ class PortalTests(unittest.TestCase):
     def test_an_analysis_that_cannot_be_saved_ends_in_error(self):
         job = self.create()
 
-        with patch("dedalo.web.auditoria.finish_analysis", side_effect=sqlite3.OperationalError("disk I/O error")), \
+        with patch("keres.web.auditoria.finish_analysis", side_effect=sqlite3.OperationalError("disk I/O error")), \
                 redirect_stderr(io.StringIO()):
             detail = self.analyse(job["id"], model_answering())
         self.assertEqual(detail["analisis"]["estado"], "error")
@@ -753,7 +753,7 @@ class PortalTests(unittest.TestCase):
         self.assertEqual((detail["analisis"]["estado"], detail["prioridades"]), ("completa", []))
 
     def test_csrf_origin_host_and_body_size(self):
-        self.assertEqual(self.request("/api/jobs", self.payload(), {"X-Dedalo-Token": "wrong"})[0], 403)
+        self.assertEqual(self.request("/api/jobs", self.payload(), {"X-Keres-Token": "wrong"})[0], 403)
         self.assertEqual(self.request("/api/jobs", self.payload(), {"Origin": "https://example.org"})[0], 403)
         self.assertEqual(self.request("/api/jobs", headers={"Host": "example.org"})[0], 403)
         self.assertEqual(self.request("/api/jobs", self.payload(), {"Content-Length": str(40*1024*1024)})[0], 413)
@@ -765,9 +765,9 @@ class PortalTests(unittest.TestCase):
         # corte de conexión; y un Content-Length mayor que lo enviado no bloquea el hilo.
         port = self.server.server_address[1]
         for extra, status in (({"Content-Length": str(40 * 1024 * 1024)}, b" 413 "),
-                              ({"Content-Length": "1000000", "X-Dedalo-Token": "wrong"}, b" 403 ")):
+                              ({"Content-Length": "1000000", "X-Keres-Token": "wrong"}, b" 403 ")):
             headers = {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json",
-                       "X-Dedalo-Token": self.store.token} | extra
+                       "X-Keres-Token": self.store.token} | extra
             with self.subTest(status=status), socket.create_connection(("127.0.0.1", port), timeout=5) as client:
                 client.sendall(b"POST /api/jobs HTTP/1.1\r\n" +
                                b"".join(f"{k}: {v}\r\n".encode() for k, v in headers.items()) + b"\r\n")
@@ -832,8 +832,8 @@ class PortalTests(unittest.TestCase):
         report.collect_group(root, group)
         report.write_index(root, {"version": 1, "grupos": [group]})
         route = "/api/jobs/" + job["id"] + "/image/0/"
-        with patch("dedalo.web.gowitness.read_results", wraps=gowitness.read_results) as read, \
-             patch("dedalo.web.report.load_manifest", wraps=report.load_manifest) as load:
+        with patch("keres.web.gowitness.read_results", wraps=gowitness.read_results) as read, \
+             patch("keres.web.report.load_manifest", wraps=report.load_manifest) as load:
             for _ in range(3):
                 self.assertEqual(self.request(route + "0"), (200, b"test-image"))
             self.assertEqual(self.request(route + "1")[0], 404)  # el 443 aún no tiene captura
@@ -939,8 +939,8 @@ class PortalTests(unittest.TestCase):
             version = auditoria.start_version(con, job["id"], {"engine": "ollama", "model": "m"})
         seen = []
         with patch.object(self.store, "_generator", return_value=lambda prompt: ""), \
-                patch("dedalo.web.favicones.descargar", return_value=None), \
-                patch("dedalo.web.fingerprint.detectar", side_effect=lambda items, *a, **k: seen.extend(items) or []):
+                patch("keres.web.favicones.descargar", return_value=None), \
+                patch("keres.web.fingerprint.detectar", side_effect=lambda items, *a, **k: seen.extend(items) or []):
             self.store._detect(job["id"], version, "ollama", "m")
         self.assertEqual([i["url"] for i in seen], [target["url"]])
         self.assertIn("nginx/1.18.0", seen[0]["datos"]["headers"].values())
@@ -970,9 +970,9 @@ class PortalTests(unittest.TestCase):
                     "sha256": {}}
         seen = []
         with patch.object(self.store, "_generator", return_value=lambda prompt: ""), \
-                patch("dedalo.web.fingerprint.detectar", side_effect=lambda items, *a, **k: seen.extend(items) or []), \
-                patch("dedalo.web.favicones.cargar", return_value=catalogo), \
-                patch("dedalo.web.favicones.descargar", return_value=contenido) as descargar:
+                patch("keres.web.fingerprint.detectar", side_effect=lambda items, *a, **k: seen.extend(items) or []), \
+                patch("keres.web.favicones.cargar", return_value=catalogo), \
+                patch("keres.web.favicones.descargar", return_value=contenido) as descargar:
             self.store._detect(job_id, version, "ollama", "m")
         self.assertEqual(descargar.call_count, 1)
         self.assertEqual(len(seen), 1)
@@ -984,8 +984,8 @@ class PortalTests(unittest.TestCase):
         self.store.update_audit(self.audit["id"], {"nombre": "Cliente de prueba", "incluir": "192.0.2.0/24"})
         seen = []
         with patch.object(self.store, "_generator", return_value=lambda prompt: ""), \
-                patch("dedalo.web.fingerprint.detectar", side_effect=lambda items, *a, **k: seen.extend(items) or []), \
-                patch("dedalo.web.favicones.descargar") as descargar:
+                patch("keres.web.fingerprint.detectar", side_effect=lambda items, *a, **k: seen.extend(items) or []), \
+                patch("keres.web.favicones.descargar") as descargar:
             self.store._detect(job_id, version, "ollama", "m")
         descargar.assert_not_called()
         self.assertEqual(len(seen), 1)
@@ -998,7 +998,7 @@ class PortalTests(unittest.TestCase):
         vivo = web._AlcanceVivo(self.store, self.audit["id"])
         contenido = b"favicon de prueba de la tarea 5"
         catalogo = {"mmh3": {favicones.mmh3_shodan(contenido): {"producto": "RouterOS"}}, "sha256": {}}
-        with patch("dedalo.web.favicones.descargar", return_value=contenido) as descargar:
+        with patch("keres.web.favicones.descargar", return_value=contenido) as descargar:
             self.assertEqual(self.store._with_favicon(vivo, item, catalogo)["datos"]["favicon"]["producto"], "RouterOS")
             self.assertEqual(descargar.call_count, 1)
             # El alcance cambia a mitad: la siguiente llamada, con el mismo objeto, ya no conecta.
@@ -1040,7 +1040,7 @@ class PortalTests(unittest.TestCase):
                 returncode = 130
             return Result()
         try:
-            with patch("dedalo.web.gowitness.find_gowitness", return_value="fake"), patch("dedalo.web.gowitness.find_chrome", return_value="fake"), patch("dedalo.web.subprocess.run", side_effect=run):
+            with patch("keres.web.gowitness.find_gowitness", return_value="fake"), patch("keres.web.gowitness.find_chrome", return_value="fake"), patch("keres.web.subprocess.run", side_effect=run):
                 self.assertEqual(self.request("/api/jobs/" + first["id"] + "/start", {})[0], 202)
                 self.assertTrue(begun.wait(2))
                 self.assertEqual(self.request("/api/jobs/" + first["id"] + "/start", {})[0], 409)
@@ -1075,14 +1075,14 @@ class PortalTests(unittest.TestCase):
                 fake_database(directory, urls)
                 if stop_after_first:
                     Path(command[command.index("--stop-file") + 1]).touch()
-            with patch("dedalo.cli.gowitness.scan_subnet", side_effect=engine or scan), redirect_stdout(io.StringIO()):
-                code = cli.main(command[4:])  # sin «python -u -m dedalo»
+            with patch("keres.cli.gowitness.scan_subnet", side_effect=engine or scan), redirect_stdout(io.StringIO()):
+                code = cli.main(command[4:])  # sin «python -u -m keres»
             class Result:
                 returncode = code
             return Result()
-        with patch("dedalo.web.gowitness.find_gowitness", return_value=binary), \
-                patch("dedalo.web.gowitness.find_chrome", return_value="fake"), \
-                patch("dedalo.web.subprocess.run", side_effect=run):
+        with patch("keres.web.gowitness.find_gowitness", return_value=binary), \
+                patch("keres.web.gowitness.find_chrome", return_value="fake"), \
+                patch("keres.web.subprocess.run", side_effect=run):
             self.assertEqual(self.request("/api/jobs/" + job_id + "/start", {})[0], 202)
             deadline = time.monotonic() + 10
             while self.store.detail(job_id)["estado"] in ("en_cola", "en_curso") and time.monotonic() < deadline:
@@ -1185,9 +1185,9 @@ class PortalTests(unittest.TestCase):
                 returncode = 130
             return Result()
         try:
-            with patch("dedalo.web.gowitness.find_gowitness", return_value="fake"), \
-                    patch("dedalo.web.gowitness.find_chrome", return_value="fake"), \
-                    patch("dedalo.web.subprocess.run", side_effect=run):
+            with patch("keres.web.gowitness.find_gowitness", return_value="fake"), \
+                    patch("keres.web.gowitness.find_chrome", return_value="fake"), \
+                    patch("keres.web.subprocess.run", side_effect=run):
                 self.request("/api/jobs/" + first["id"] + "/start", {})
                 self.assertTrue(begun.wait(2))
                 self.request("/api/jobs/" + second["id"] + "/start", {})
@@ -1220,10 +1220,10 @@ class PortalTests(unittest.TestCase):
                 release.wait(5)
         class Result:
             returncode = 0
-        self.enterContext(patch("dedalo.web.gowitness.find_gowitness", return_value="fake"))
-        self.enterContext(patch("dedalo.web.gowitness.find_chrome", return_value="fake"))
-        self.enterContext(patch("dedalo.web.subprocess.run", return_value=Result()))
-        self.enterContext(patch("dedalo.auditoria.set_state", side_effect=set_state))
+        self.enterContext(patch("keres.web.gowitness.find_gowitness", return_value="fake"))
+        self.enterContext(patch("keres.web.gowitness.find_chrome", return_value="fake"))
+        self.enterContext(patch("keres.web.subprocess.run", return_value=Result()))
+        self.enterContext(patch("keres.auditoria.set_state", side_effect=set_state))
         self.assertEqual(self.request("/api/jobs/" + job_id + "/start", {})[0], 202)
         self.assertTrue(saved.wait(5))
         return release
@@ -1289,10 +1289,10 @@ class PortalTests(unittest.TestCase):
             real_set_state(con, execution_id, state, error)
         errors = io.StringIO()
         try:
-            with patch("dedalo.web.gowitness.find_gowitness", return_value="fake"), \
-                    patch("dedalo.web.gowitness.find_chrome", return_value="fake"), \
-                    patch("dedalo.web.subprocess.run", side_effect=run), \
-                    patch("dedalo.auditoria.set_state", side_effect=set_state), redirect_stderr(errors):
+            with patch("keres.web.gowitness.find_gowitness", return_value="fake"), \
+                    patch("keres.web.gowitness.find_chrome", return_value="fake"), \
+                    patch("keres.web.subprocess.run", side_effect=run), \
+                    patch("keres.auditoria.set_state", side_effect=set_state), redirect_stderr(errors):
                 self.assertEqual(self.request("/api/jobs/" + job["id"] + "/start", {})[0], 202)
                 self.assertTrue(begun.wait(5))
                 status, content = self.request("/api/jobs/" + job["id"] + "/cancel", {})
@@ -1395,7 +1395,7 @@ class PortalTests(unittest.TestCase):
             row = con.execute("SELECT estado, error FROM ejecucion WHERE id = ?", (capture,)).fetchone()
         self.assertEqual((row["estado"], row["error"]), ("completa", ""))
         # Registrado una vez, el siguiente arranque no vuelve a leer el manifiesto.
-        with patch("dedalo.web.auditoria.record_captures", side_effect=AssertionError("ya estaba registrado")):
+        with patch("keres.web.auditoria.record_captures", side_effect=AssertionError("ya estaba registrado")):
             self.reopen()
 
     def make_legacy(self, job_id):
@@ -1469,9 +1469,9 @@ class PortalTests(unittest.TestCase):
             class R:
                 returncode = 0
             return R()
-        with patch("dedalo.web.gowitness.find_gowitness", return_value="fake"), \
-             patch("dedalo.web.gowitness.find_chrome", return_value="fake"), \
-             patch("dedalo.web.subprocess.run", side_effect=run):
+        with patch("keres.web.gowitness.find_gowitness", return_value="fake"), \
+             patch("keres.web.gowitness.find_chrome", return_value="fake"), \
+             patch("keres.web.subprocess.run", side_effect=run):
             self.request("/api/jobs/" + job["id"] + "/start", {})
             self.until(lambda: self.store.detail(job["id"])["estado"] not in ("en_cola", "en_curso"))
         self.assertIn("--sin-barra-url", recibido["cmd"])
@@ -1513,7 +1513,7 @@ class PortalTests(unittest.TestCase):
         self.finish_without_engine(launched["id"])
         self.reopen()
         expected = {job_id: self.store.detail(job_id) for job_id in (prepared["id"], launched["id"])}
-        with patch("dedalo.web.cli.group_hosts", wraps=cli.group_hosts) as grouping:
+        with patch("keres.web.cli.group_hosts", wraps=cli.group_hosts) as grouping:
             self.reopen()
             self.store.list()
             self.assertEqual(grouping.call_count, 0)  # ni arrancar ni el sondeo calculan planes
@@ -1536,7 +1536,7 @@ class PortalTests(unittest.TestCase):
     def test_a_passing_failure_while_planning_does_not_mark_the_run_as_broken(self):
         job = self.create()
         self.reopen()
-        with patch("dedalo.web.auditoria.observed_hosts", side_effect=PermissionError("Archivo ocupado")):
+        with patch("keres.web.auditoria.observed_hosts", side_effect=PermissionError("Archivo ocupado")):
             with self.assertRaises(PermissionError):
                 self.store.detail(job["id"])
         # Al volver a abrirla se calcula bien y se puede lanzar.
@@ -1546,7 +1546,7 @@ class PortalTests(unittest.TestCase):
     def test_editing_the_scope_plans_runs_loaded_without_a_plan(self):
         job = self.create()
         self.reopen()
-        with patch("dedalo.web.cli.group_hosts", wraps=cli.group_hosts) as grouping:
+        with patch("keres.web.cli.group_hosts", wraps=cli.group_hosts) as grouping:
             self.store.update_audit(self.audit["id"], {"nombre": "Cliente de prueba", "incluir": "10.10.5.0/24"})
             self.assertEqual(grouping.call_count, 0)  # sin abrir no se planifica: solo cambia su alcance en disco
         self.assertEqual((self.store.directory(job["id"]) / "rangos.txt").read_text(encoding="utf-8"), "10.10.5.0/24\n")
@@ -1570,7 +1570,7 @@ class PortalTests(unittest.TestCase):
             blocked.append(poll.is_alive())
             return original(*args, **kwargs)
 
-        with patch("dedalo.web.cli.group_hosts", side_effect=grouping):
+        with patch("keres.web.cli.group_hosts", side_effect=grouping):
             self.assertEqual(self.store.detail(job["id"])["total"], 3)
         self.assertEqual(blocked, [False])  # el sondeo respondió mientras se calculaba el plan
 
@@ -1585,7 +1585,7 @@ class PortalTests(unittest.TestCase):
                                                                          "incluir": "10.10.5.0/24"}))
             return original(*args, **kwargs)
 
-        with patch("dedalo.web.cli.group_hosts", side_effect=grouping):
+        with patch("keres.web.cli.group_hosts", side_effect=grouping):
             self.assertEqual(self.store.detail(job["id"])["total"], 2)
 
     def test_history_poll_returns_only_what_the_list_shows(self):
@@ -1656,7 +1656,7 @@ class PortalTests(unittest.TestCase):
 
     def test_final_state_is_saved_even_if_the_results_cannot_be_recorded(self):
         job = self.create()
-        with patch("dedalo.web.auditoria.record_captures", side_effect=OSError("disco lleno")), \
+        with patch("keres.web.auditoria.record_captures", side_effect=OSError("disco lleno")), \
                 redirect_stderr(io.StringIO()) as errors:
             capture = self.run_engine(job["id"])
         state, _ = self.capture_rows(capture)
@@ -1675,7 +1675,7 @@ class PortalTests(unittest.TestCase):
         path = self.store.directory(job["id"]) / "resultado" / report.MANIFEST
         with closing(self.store.database()) as con, con:  # como la dejaban las versiones anteriores
             con.execute("UPDATE ejecucion SET manifiesto_registrado = NULL WHERE id = ?", (capture,))
-        with patch("dedalo.web.auditoria.record_captures", side_effect=AssertionError("no hacía falta")):
+        with patch("keres.web.auditoria.record_captures", side_effect=AssertionError("no hacía falta")):
             self.reopen()  # el manifiesto es anterior a su cierre: ya estaba registrado
         with closing(self.store.database()) as con, con:
             con.execute("UPDATE ejecucion SET manifiesto_registrado = NULL WHERE id = ?", (capture,))
@@ -1689,7 +1689,7 @@ class PortalTests(unittest.TestCase):
         job = self.create()
         capture = self.run_engine(job["id"])
         self.touch_later(self.store.directory(job["id"]) / "resultado" / report.MANIFEST)
-        with patch("dedalo.web.auditoria.record_captures", side_effect=sqlite3.OperationalError("database is locked")), \
+        with patch("keres.web.auditoria.record_captures", side_effect=sqlite3.OperationalError("database is locked")), \
                 redirect_stderr(io.StringIO()) as errors:
             self.reopen()
         self.assertIn(job["id"], errors.getvalue())
@@ -1713,7 +1713,7 @@ class PortalTests(unittest.TestCase):
     def test_inventory_is_available_before_capture_and_survives_restart(self):
         data = self.payload()
         data["archivos"] = [{"nombre": "inventario.xml", "contenido": (ROOT / "ejemplos/inventario.xml").read_text(encoding="utf-8")}]
-        with patch("dedalo.web.subprocess.run") as run:
+        with patch("keres.web.subprocess.run") as run:
             status, content = self.request("/api/jobs", data)
             self.assertEqual(status, 201)
             job = json.loads(content)
@@ -1755,7 +1755,7 @@ class PortalTests(unittest.TestCase):
             self.assertEqual(con.execute("SELECT COUNT(*) FROM activo").fetchone()[0], 0)
 
     def test_failed_import_leaves_no_job_behind(self):
-        with patch("dedalo.web.auditoria.import_nmap", side_effect=sqlite3.OperationalError("disco lleno")):
+        with patch("keres.web.auditoria.import_nmap", side_effect=sqlite3.OperationalError("disco lleno")):
             self.assertEqual(self.request("/api/jobs", self.payload())[0], 500)
         self.assertFalse(self.store.jobs)
         self.assertEqual([p.name for p in Path(self.temp.name).iterdir() if p.is_dir()], [])
@@ -1770,7 +1770,7 @@ class PortalTests(unittest.TestCase):
             return original(*args, **kwargs)
 
         result = {}
-        with patch("dedalo.web.auditoria.import_nmap", side_effect=slow_import):
+        with patch("keres.web.auditoria.import_nmap", side_effect=slow_import):
             upload = threading.Thread(target=lambda: result.update(response=self.request("/api/jobs", self.payload())))
             upload.start()
             self.assertTrue(started.wait(5))
@@ -1787,7 +1787,7 @@ class PortalTests(unittest.TestCase):
         self.assertEqual((job["total"], job["fuera_alcance"]), (1, {"fuera": 1, "excluida": 2}))
 
     def test_failure_after_import_removes_it_from_the_database(self):
-        with patch("dedalo.web.write_scope_files", side_effect=OSError("Archivo ocupado")):
+        with patch("keres.web.write_scope_files", side_effect=OSError("Archivo ocupado")):
             self.assertEqual(self.request("/api/jobs", self.payload())[0], 500)
         self.assertFalse(self.store.jobs)
         with closing(self.store.database()) as con:
@@ -1797,8 +1797,8 @@ class PortalTests(unittest.TestCase):
     def test_undoing_an_import_whose_database_also_fails_keeps_its_folder(self):
         # Base primero, carpeta después: si la base no deja deshacer, la ejecución sigue entera
         # (sale al reabrir y se puede borrar) en vez de quedar una fila sin carpeta.
-        with patch("dedalo.web.write_scope_files", side_effect=OSError("Archivo ocupado")), \
-                patch("dedalo.web.auditoria.delete_execution", side_effect=sqlite3.OperationalError("database is locked")), \
+        with patch("keres.web.write_scope_files", side_effect=OSError("Archivo ocupado")), \
+                patch("keres.web.auditoria.delete_execution", side_effect=sqlite3.OperationalError("database is locked")), \
                 redirect_stderr(io.StringIO()):
             self.assertEqual(self.request("/api/jobs", self.payload())[0], 500)
         with closing(self.store.database()) as con:
@@ -1841,7 +1841,7 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(inventory, {"10.10.5.10": "excluida", "10.10.6.20": "en_alcance", "192.168.1.8": "fuera"})
         # Sin rangos incluidos no se puede lanzar nada.
         self.assertEqual(self.request(route, {"nombre": "Cliente", "incluir": ""})[0], 200)
-        with patch("dedalo.web.gowitness.find_gowitness", return_value="fake"), patch("dedalo.web.gowitness.find_chrome", return_value="fake"):
+        with patch("keres.web.gowitness.find_gowitness", return_value="fake"), patch("keres.web.gowitness.find_chrome", return_value="fake"):
             status, content = self.request("/api/jobs/" + job["id"] + "/start", {})
         self.assertEqual(status, 409)
         self.assertIn("alcance", json.loads(content)["error"])
@@ -1865,8 +1865,8 @@ class PortalTests(unittest.TestCase):
             class Result:
                 returncode = 0
             return Result()
-        with patch("dedalo.web.gowitness.find_gowitness", return_value="fake"), patch("dedalo.web.gowitness.find_chrome", return_value="fake"), \
-             patch("dedalo.web.subprocess.run", side_effect=run):
+        with patch("keres.web.gowitness.find_gowitness", return_value="fake"), patch("keres.web.gowitness.find_chrome", return_value="fake"), \
+             patch("keres.web.subprocess.run", side_effect=run):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/start", {})[0], 202)
             self.assertTrue(done.wait(5))
         self.assertEqual(seen["al_lanzar"], {"incluir": ["10.10.0.0/17"], "excluir": []})
@@ -1886,8 +1886,8 @@ class PortalTests(unittest.TestCase):
             class Result:
                 returncode = 0
             return Result()
-        with patch("dedalo.web.gowitness.find_gowitness", return_value="fake"), patch("dedalo.web.gowitness.find_chrome", return_value="fake"), \
-             patch("dedalo.web.subprocess.run", side_effect=run):
+        with patch("keres.web.gowitness.find_gowitness", return_value="fake"), patch("keres.web.gowitness.find_chrome", return_value="fake"), \
+             patch("keres.web.subprocess.run", side_effect=run):
             self.assertEqual(self.request("/api/jobs/" + job_id + "/start", {})[0], 202)
             self.assertTrue(done.wait(5))
         return seen
@@ -1895,7 +1895,7 @@ class PortalTests(unittest.TestCase):
     def test_a_capture_in_progress_stops_contacting_if_its_live_scope_cannot_be_written(self):
         # Regla 0.3.2: la exclusión ya está en la base; el motor no puede seguir con el alcance anterior.
         job = self.create()
-        seen = self.exclude_while_capturing(job["id"], patch("dedalo.web.write_live_scope", side_effect=OSError("disco lleno")))
+        seen = self.exclude_while_capturing(job["id"], patch("keres.web.write_live_scope", side_effect=OSError("disco lleno")))
         status, content = seen["respuesta"]
         # La ficha sí se guardó: llega con ella un aviso que nombra la captura, no un error.
         self.assertEqual(status, 200, content)
@@ -1920,7 +1920,7 @@ class PortalTests(unittest.TestCase):
             if len(attempts) <= 2:
                 raise PermissionError("en uso por otro proceso")
             unlink(path, missing_ok=missing_ok)
-        with patch("dedalo.web.write_live_scope", side_effect=OSError("disco lleno")), \
+        with patch("keres.web.write_live_scope", side_effect=OSError("disco lleno")), \
              patch.object(Path, "unlink", busy_twice), redirect_stderr(io.StringIO()):
             self.assertFalse(self.store._live_scope(job["id"], scope))
         self.assertEqual(attempts, [web.LIVE_SCOPE] * 3)
@@ -1939,9 +1939,9 @@ class PortalTests(unittest.TestCase):
 
     def test_a_queued_capture_is_not_launched_if_its_live_scope_cannot_be_written(self):
         job = self.create()
-        with patch("dedalo.web.gowitness.find_gowitness", return_value="fake"), patch("dedalo.web.gowitness.find_chrome", return_value="fake"), \
-             patch("dedalo.web.subprocess.run") as run, redirect_stderr(io.StringIO()), \
-             patch("dedalo.web.write_live_scope", side_effect=OSError("disco lleno")):
+        with patch("keres.web.gowitness.find_gowitness", return_value="fake"), patch("keres.web.gowitness.find_chrome", return_value="fake"), \
+             patch("keres.web.subprocess.run") as run, redirect_stderr(io.StringIO()), \
+             patch("keres.web.write_live_scope", side_effect=OSError("disco lleno")):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/start", {})[0], 202)
             self.until(lambda: self.store.detail(job["id"])["estado"] not in ("en_cola", "en_curso"))
             run.assert_not_called()
@@ -1959,8 +1959,8 @@ class PortalTests(unittest.TestCase):
             class Result:
                 returncode = 0
             return Result()
-        with patch("dedalo.web.gowitness.find_gowitness", return_value="fake"), patch("dedalo.web.gowitness.find_chrome", return_value="fake"), \
-             patch("dedalo.web.subprocess.run", side_effect=run):
+        with patch("keres.web.gowitness.find_gowitness", return_value="fake"), patch("keres.web.gowitness.find_chrome", return_value="fake"), \
+             patch("keres.web.subprocess.run", side_effect=run):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/start", {})[0], 202)
             self.assertTrue(started.wait(3))
         directory = self.store.directory(job["id"])
@@ -1984,8 +1984,8 @@ class PortalTests(unittest.TestCase):
             class Result:
                 returncode = 0
             return Result()
-        with patch("dedalo.web.gowitness.find_gowitness", return_value="fake"), patch("dedalo.web.gowitness.find_chrome", return_value="fake"), \
-             patch("dedalo.web.subprocess.run", side_effect=run):
+        with patch("keres.web.gowitness.find_gowitness", return_value="fake"), patch("keres.web.gowitness.find_chrome", return_value="fake"), \
+             patch("keres.web.subprocess.run", side_effect=run):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/start", {})[0], 202)
             self.assertTrue(started.wait(3))
         self.assertEqual(self.command[self.command.index("--driver") + 1], "chromedp")
@@ -2049,9 +2049,9 @@ class PortalTests(unittest.TestCase):
         self.store.update_audit(self.audit["id"], {"nombre": "Cliente de prueba", "incluir": "10.10.0.0/17",
                                                    "excluir": "10.10.5.10"})
         online = {self.CPE_SSH: "CVE-2026-1111", self.CPE_WEB: "CVE-2026-2222"}
-        with patch("dedalo.web.cve.actualizar_base"), \
-                patch("dedalo.web.cve.consultar_online", side_effect=lambda cpe, sin: [{"id": online[cpe], "severidad": "HIGH"}]) as consultar, \
-                patch("dedalo.web.exploits.buscar_github", return_value=[]) as github:
+        with patch("keres.web.cve.actualizar_base"), \
+                patch("keres.web.cve.consultar_online", side_effect=lambda cpe, sin: [{"id": online[cpe], "severidad": "HIGH"}]) as consultar, \
+                patch("keres.web.exploits.buscar_github", return_value=[]) as github:
             self.run_vuln(job_id)
         self.assertEqual([c.args[0] for c in consultar.call_args_list], [self.CPE_WEB])
         self.assertEqual([c.args[0] for c in github.call_args_list], ["CVE-2026-2222"])
@@ -2067,8 +2067,8 @@ class PortalTests(unittest.TestCase):
                 excluded.append(self.store.update_audit(self.audit["id"], {
                     "nombre": "Cliente de prueba", "incluir": "10.10.0.0/17", "excluir": "10.10.6.20"}))
             return [{"id": "CVE-2026-1111", "severidad": "HIGH"}]
-        with patch("dedalo.web.cve.actualizar_base"), patch("dedalo.web.cve.consultar_online", side_effect=online) as consultar, \
-                patch("dedalo.web.exploits.buscar_github", return_value=[]):
+        with patch("keres.web.cve.actualizar_base"), patch("keres.web.cve.consultar_online", side_effect=online) as consultar, \
+                patch("keres.web.exploits.buscar_github", return_value=[]):
             self.run_vuln(job_id)
         self.assertEqual([c.args[0] for c in consultar.call_args_list], [self.CPE_SSH])  # el CPE del excluido no salió
         self.assertEqual(self.crossed_rows("10.10.6.20"), 0)
@@ -2079,8 +2079,8 @@ class PortalTests(unittest.TestCase):
         kev = self.store.root / "vulnerabilidades" / "kev.json"
         kev.parent.mkdir(exist_ok=True)
         kev.write_text(json.dumps({"vulnerabilities": [{"cveID": "CVE-2026-0001"}]}), encoding="utf-8")
-        with patch("dedalo.web.cve.actualizar_base"), patch("dedalo.web.cve.consultar_online", return_value=None), \
-                patch("dedalo.web.exploits.buscar_github", return_value=[]):
+        with patch("keres.web.cve.actualizar_base"), patch("keres.web.cve.consultar_online", return_value=None), \
+                patch("keres.web.exploits.buscar_github", return_value=[]):
             results = {(r["ip"], r["puerto"], r["protocolo"]): r for r in self.run_vuln(job_id)}
         ssh = results[("10.10.5.10", 22, "tcp")]
         self.assertEqual(ssh["estado"], "ok")
@@ -2095,8 +2095,8 @@ class PortalTests(unittest.TestCase):
     def test_vuln_run_without_a_local_base_and_without_internet_marks_every_service_no_data(self):
         job_id = self.vuln_job()
         self.store.sin_internet = True
-        with patch("dedalo.web.cve.actualizar_base") as actualizar, patch("dedalo.web.cve.consultar_online") as consultar, \
-                patch("dedalo.web.exploits.buscar_github") as github:
+        with patch("keres.web.cve.actualizar_base") as actualizar, patch("keres.web.cve.consultar_online") as consultar, \
+                patch("keres.web.exploits.buscar_github") as github:
             results = self.run_vuln(job_id)
         self.assertTrue(results)
         self.assertEqual({r["estado"] for r in results}, {"sin_datos"})
@@ -2115,8 +2115,8 @@ class PortalTests(unittest.TestCase):
                 {"servicio_id": web80, "origen": "ia", "producto": "apache", "version": "2.4.1", "confianza": 50, "detalle": ""}])
         self.seed_nvd(self.nvd_item("CVE-2026-0003", "nginx", "f5", "1.25.0"),
                       self.nvd_item("CVE-2026-0004", "apache", "apache", "2.5"))
-        with patch("dedalo.web.cve.actualizar_base"), patch("dedalo.web.cve.consultar_online", return_value=None), \
-                patch("dedalo.web.exploits.buscar_github", return_value=[]):
+        with patch("keres.web.cve.actualizar_base"), patch("keres.web.cve.consultar_online", return_value=None), \
+                patch("keres.web.exploits.buscar_github", return_value=[]):
             results = {(r["ip"], r["puerto"], r["protocolo"]): r for r in self.run_vuln(job_id)}
         vulns = results[("10.10.5.10", 80, "tcp")]["vulns"]
         self.assertEqual([(v["cve"], v["fuente_cpe"], v["cpe"]) for v in vulns],
@@ -2125,9 +2125,9 @@ class PortalTests(unittest.TestCase):
     def test_vuln_run_updates_the_nvd_base_before_crossing_unless_it_is_recent(self):
         job_id = self.vuln_job()
         order = []
-        with patch("dedalo.web.cve.actualizar_base", side_effect=lambda *a, **k: order.append("actualizar")) as actualizar, \
-                patch("dedalo.web.cve.consultar_online", side_effect=lambda *a: order.append("cruzar") or []), \
-                patch("dedalo.web.exploits.buscar_github", return_value=[]):
+        with patch("keres.web.cve.actualizar_base", side_effect=lambda *a, **k: order.append("actualizar")) as actualizar, \
+                patch("keres.web.cve.consultar_online", side_effect=lambda *a: order.append("cruzar") or []), \
+                patch("keres.web.exploits.buscar_github", return_value=[]):
             self.run_vuln(job_id)
         self.assertEqual(order[0], "actualizar")
         self.assertIn("cruzar", order)
@@ -2137,8 +2137,8 @@ class PortalTests(unittest.TestCase):
         # Con la base actualizada hace menos de un día, otro cruce no vuelve a descargar.
         with closing(self.store.database()) as con:
             auditoria.set_config(con, "nvd_actualizada", datetime.now(timezone.utc).isoformat(timespec="seconds"))
-        with patch("dedalo.web.cve.actualizar_base") as again, patch("dedalo.web.cve.consultar_online", return_value=[]), \
-                patch("dedalo.web.exploits.buscar_github", return_value=[]):
+        with patch("keres.web.cve.actualizar_base") as again, patch("keres.web.cve.consultar_online", return_value=[]), \
+                patch("keres.web.exploits.buscar_github", return_value=[]):
             self.run_vuln(job_id)
         again.assert_not_called()
 
@@ -2146,30 +2146,30 @@ class PortalTests(unittest.TestCase):
         job_id = self.vuln_job()
         with closing(self.store.database()) as con, con:  # el mismo CPE en dos servicios en alcance
             con.execute("UPDATE observacion SET cpe = ? WHERE servicio_id = ?", (json.dumps([self.CPE_SSH]), self.service_of("10.10.6.20", 80)))
-        with patch("dedalo.web.cve.actualizar_base"), patch("dedalo.web.cve.consultar_online", return_value=[]) as consultar, \
-                patch("dedalo.web.exploits.buscar_github", return_value=[]):
+        with patch("keres.web.cve.actualizar_base"), patch("keres.web.cve.consultar_online", return_value=[]) as consultar, \
+                patch("keres.web.exploits.buscar_github", return_value=[]):
             results = self.run_vuln(job_id)
         self.assertEqual(consultar.call_count, 1)
         self.assertEqual({(r["ip"], r["puerto"]) for r in results if r["estado"] == "ok"}, {("10.10.5.10", 22), ("10.10.6.20", 80)})
 
     def test_vuln_run_asks_github_once_per_cve_and_not_again_once_it_fails(self):
         job_id = self.vuln_job()
-        with patch("dedalo.web.cve.actualizar_base"), \
-                patch("dedalo.web.cve.consultar_online", return_value=[{"id": "CVE-2026-1111", "severidad": "HIGH"}]), \
-                patch("dedalo.web.exploits.buscar_github", return_value=["https://github.com/x/poc"]) as github:
+        with patch("keres.web.cve.actualizar_base"), \
+                patch("keres.web.cve.consultar_online", return_value=[{"id": "CVE-2026-1111", "severidad": "HIGH"}]), \
+                patch("keres.web.exploits.buscar_github", return_value=["https://github.com/x/poc"]) as github:
             self.run_vuln(job_id)
         self.assertEqual(github.call_count, 1)  # la misma CVE en los dos servicios: una sola búsqueda
         online = {self.CPE_SSH: "CVE-2026-1111", self.CPE_WEB: "CVE-2026-2222"}
-        with patch("dedalo.web.cve.actualizar_base"), \
-                patch("dedalo.web.cve.consultar_online", side_effect=lambda cpe, sin: [{"id": online[cpe], "severidad": "HIGH"}]), \
-                patch("dedalo.web.exploits.buscar_github", return_value=None) as github:
+        with patch("keres.web.cve.actualizar_base"), \
+                patch("keres.web.cve.consultar_online", side_effect=lambda cpe, sin: [{"id": online[cpe], "severidad": "HIGH"}]), \
+                patch("keres.web.exploits.buscar_github", return_value=None) as github:
             self.run_vuln(job_id)
         self.assertEqual(github.call_count, 1)  # GitHub no respondió: no se le pregunta por la otra CVE
 
     def test_a_stopped_vuln_run_is_interrupted_and_keeps_the_previous_good_result(self):
         job_id = self.vuln_job()
-        with patch("dedalo.web.cve.actualizar_base"), patch("dedalo.web.cve.consultar_online", return_value=[]), \
-                patch("dedalo.web.exploits.buscar_github", return_value=[]):
+        with patch("keres.web.cve.actualizar_base"), patch("keres.web.cve.consultar_online", return_value=[]), \
+                patch("keres.web.exploits.buscar_github", return_value=[]):
             first = self.run_vuln(job_id)
         self.assertTrue(first)
 
@@ -2177,8 +2177,8 @@ class PortalTests(unittest.TestCase):
             with closing(self.store.database()) as con:
                 auditoria.stop_vuln(con, job_id)  # «Detener» pulsado a mitad del cruce
             return []
-        with patch("dedalo.web.cve.actualizar_base"), patch("dedalo.web.cve.consultar_online", side_effect=stop) as consultar, \
-                patch("dedalo.web.exploits.buscar_github", return_value=[]):
+        with patch("keres.web.cve.actualizar_base"), patch("keres.web.cve.consultar_online", side_effect=stop) as consultar, \
+                patch("keres.web.exploits.buscar_github", return_value=[]):
             self.run_vuln(job_id)
         self.assertEqual(consultar.call_count, 1)  # no siguió con el segundo servicio
         with closing(self.store.database()) as con:
@@ -2189,8 +2189,8 @@ class PortalTests(unittest.TestCase):
         job_id = self.vuln_job()
         with closing(self.store.database()) as con:
             vuln = auditoria.start_vuln(con, job_id, {})
-        with patch("dedalo.web.cve.actualizar_base"), \
-                patch("dedalo.web.vulnerabilidades.cruzar_servicio", side_effect=RuntimeError("roto")), redirect_stderr(io.StringIO()):
+        with patch("keres.web.cve.actualizar_base"), \
+                patch("keres.web.vulnerabilidades.cruzar_servicio", side_effect=RuntimeError("roto")), redirect_stderr(io.StringIO()):
             self.store._run_vulns(job_id, vuln)  # no propaga
         with closing(self.store.database()) as con:
             status = auditoria.vuln_status(con, job_id)
@@ -2199,9 +2199,9 @@ class PortalTests(unittest.TestCase):
 
     def test_vuln_endpoint_queues_the_run_and_the_detail_shows_its_result(self):
         job_id = self.vuln_job()
-        with patch("dedalo.web.cve.actualizar_base"), \
-                patch("dedalo.web.cve.consultar_online", return_value=[{"id": "CVE-2026-1111", "severidad": "HIGH"}]), \
-                patch("dedalo.web.exploits.buscar_github", return_value=[]):
+        with patch("keres.web.cve.actualizar_base"), \
+                patch("keres.web.cve.consultar_online", return_value=[{"id": "CVE-2026-1111", "severidad": "HIGH"}]), \
+                patch("keres.web.exploits.buscar_github", return_value=[]):
             self.assertEqual(self.request("/api/jobs/" + job_id + "/cruzar-vulnerabilidades", {})[0], 202)
             self.until(lambda: (self.store.detail(job_id)["vuln"] or {}).get("estado") not in (None, "en_cola", "en_curso", "deteniendo"))
         detail = self.store.detail(job_id)
@@ -2211,9 +2211,9 @@ class PortalTests(unittest.TestCase):
 
     def test_vuln_endpoints_need_the_token_and_same_origin(self):
         job_id = self.vuln_job()
-        with patch("dedalo.web.cve.consultar_online") as consultar:
+        with patch("keres.web.cve.consultar_online") as consultar:
             for route in ("cruzar-vulnerabilidades", "detener-vulnerabilidades"):
-                for headers in ({"X-Dedalo-Token": "wrong"}, {"Origin": "https://example.org"}):
+                for headers in ({"X-Keres-Token": "wrong"}, {"Origin": "https://example.org"}):
                     self.assertEqual(self.request("/api/jobs/" + job_id + "/" + route, {}, headers)[0], 403)
         consultar.assert_not_called()
         self.assertIsNone(self.store.detail(job_id)["vuln"])
@@ -2240,8 +2240,8 @@ class PortalTests(unittest.TestCase):
         kev = self.store.root / "vulnerabilidades" / "kev.json"
         kev.parent.mkdir(exist_ok=True)
         kev.write_text(json.dumps({"vulnerabilities": [{"cveID": "CVE-2026-0001"}]}), encoding="utf-8")
-        with patch("dedalo.web.cve.actualizar_base"), patch("dedalo.web.cve.consultar_online", return_value=None), \
-                patch("dedalo.web.exploits.buscar_github", return_value=[]):
+        with patch("keres.web.cve.actualizar_base"), patch("keres.web.cve.consultar_online", return_value=None), \
+                patch("keres.web.exploits.buscar_github", return_value=[]):
             self.run_vuln(job_id)
         return job_id
 
@@ -2336,18 +2336,18 @@ class PortalTests(unittest.TestCase):
         self.assertNotIn("vulnerabilidades", sin_cve)
 
     def test_the_nvd_update_in_the_background_respects_the_switch_and_the_base_is_updated_once(self):
-        with patch("dedalo.web.cve.actualizar_base") as actualizar:
+        with patch("keres.web.cve.actualizar_base") as actualizar:
             thread = self.store.actualizar_nvd_en_segundo_plano()
             thread.join(5)
         self.assertEqual(actualizar.call_count, 1)
         self.assertFalse(actualizar.call_args.args[2])
         self.store.sin_internet = True
-        with patch("dedalo.web.cve.actualizar_base") as actualizar:
+        with patch("keres.web.cve.actualizar_base") as actualizar:
             self.assertIsNone(self.store.actualizar_nvd_en_segundo_plano())  # con el interruptor, ni se intenta
         actualizar.assert_not_called()
 
     def test_the_exploit_sources_are_updated_with_the_nvd_in_the_same_background_thread(self):
-        with patch("dedalo.web.cve.actualizar_base"):
+        with patch("keres.web.cve.actualizar_base"):
             self.store.actualizar_nvd_en_segundo_plano().join(5)
         self.fuentes.assert_called_once()
         self.assertEqual(self.fuentes.call_args.args[0], Path(self.temp.name) / "vulnerabilidades")
@@ -2359,14 +2359,14 @@ class PortalTests(unittest.TestCase):
 
     def test_a_failing_exploit_source_update_does_not_break_the_nvd_update_or_the_run(self):
         self.fuentes.side_effect = RuntimeError("fallo inesperado")
-        with patch("dedalo.web.cve.actualizar_base") as actualizar:
+        with patch("keres.web.cve.actualizar_base") as actualizar:
             self.store.actualizar_nvd()
         self.assertEqual(actualizar.call_count, 1)
 
     def test_every_vuln_run_refreshes_the_exploit_sources_before_reading_them(self):
         job_id = self.vuln_job()
-        with patch("dedalo.web.cve.actualizar_base"), patch("dedalo.web.cve.consultar_online", return_value=[]), \
-                patch("dedalo.web.exploits.buscar_github", return_value=[]):
+        with patch("keres.web.cve.actualizar_base"), patch("keres.web.cve.consultar_online", return_value=[]), \
+                patch("keres.web.exploits.buscar_github", return_value=[]):
             self.assertEqual(self.request("/api/jobs/" + job_id + "/cruzar-vulnerabilidades", {})[0], 202)
             self.until(lambda: (self.store.detail(job_id)["vuln"] or {}).get("estado") not in (None, "en_cola", "en_curso", "deteniendo"))
         self.fuentes.assert_called()
@@ -2394,7 +2394,7 @@ class PortTests(unittest.TestCase):
 class ModelOptionTests(unittest.TestCase):
     def test_a_cloud_model_in_the_environment_is_refused(self):
         errors = io.StringIO()
-        with patch.dict(os.environ, {"DEDALO_MODELO": "gpt-oss:120b-cloud"}), redirect_stderr(errors), \
+        with patch.dict(os.environ, {"KERES_MODELO": "gpt-oss:120b-cloud"}), redirect_stderr(errors), \
                 self.assertRaises(SystemExit):
             cli.build_parser().parse_args(["web"])
         self.assertIn("nube", errors.getvalue())
@@ -2421,9 +2421,9 @@ class ModelOptionTests(unittest.TestCase):
 
         for flags, calls in (([], 0), (["--arrancar-ollama"], 1)):
             args = cli.build_parser().parse_args(["web", "--datos", "datos", *flags])
-            with self.subTest(flags=flags), patch("dedalo.web.ensure_gowitness"), \
-                    patch("dedalo.web.PortalStore", side_effect=Stop), redirect_stdout(io.StringIO()) as output, \
-                    patch("dedalo.web.modelo.ensure_running", return_value=(True, "Ollama arrancado.")) as ensure:
+            with self.subTest(flags=flags), patch("keres.web.ensure_gowitness"), \
+                    patch("keres.web.PortalStore", side_effect=Stop), redirect_stdout(io.StringIO()) as output, \
+                    patch("keres.web.modelo.ensure_running", return_value=(True, "Ollama arrancado.")) as ensure:
                 with self.assertRaises(Stop):
                     web.serve_portal(args)
             self.assertEqual(ensure.call_count, calls)
@@ -2436,7 +2436,7 @@ class ModelOptionTests(unittest.TestCase):
         class Stop(Exception):
             pass
 
-        with patch("dedalo.web.ensure_gowitness"), patch("dedalo.web.PortalStore", side_effect=Stop) as store:
+        with patch("keres.web.ensure_gowitness"), patch("keres.web.PortalStore", side_effect=Stop) as store:
             with self.assertRaises(Stop):
                 web.serve_portal(args)
         self.assertEqual((store.call_args.kwargs["model"], store.call_args.kwargs["ia_url"]),
@@ -2459,17 +2459,17 @@ class ModelOptionTests(unittest.TestCase):
                                 (["--ia-url", "http://127.0.0.1:8080/v1", "--ollama", "http://127.0.0.1:9999"],
                                  "http://127.0.0.1:9999/v1")):
             args = cli.build_parser().parse_args(["web", "--datos", "datos", *flags])
-            with self.subTest(flags=flags), patch("dedalo.web.ensure_gowitness"), \
-                    patch("dedalo.web.PortalStore", side_effect=Stop) as store:
+            with self.subTest(flags=flags), patch("keres.web.ensure_gowitness"), \
+                    patch("keres.web.PortalStore", side_effect=Stop) as store:
                 with self.assertRaises(Stop):
                     web.serve_portal(args)
             self.assertEqual(store.call_args.kwargs["ia_url"], expected)
 
     def test_an_external_ai_server_is_refused_at_startup_with_sin_internet(self):
-        for flags, env in ((["--sin-internet"], {}), ([], {"DEDALO_SIN_INTERNET": "1"})):
+        for flags, env in ((["--sin-internet"], {}), ([], {"KERES_SIN_INTERNET": "1"})):
             args = cli.build_parser().parse_args(["web", "--datos", "datos", "--ia-url", "https://openrouter.ai/api/v1", *flags])
-            with self.subTest(flags=flags, env=env), patch.dict(os.environ, env), patch("dedalo.web.ensure_gowitness"), \
-                    patch("dedalo.web.PortalStore") as store:
+            with self.subTest(flags=flags, env=env), patch.dict(os.environ, env), patch("keres.web.ensure_gowitness"), \
+                    patch("keres.web.PortalStore") as store:
                 with self.assertRaisesRegex(ValueError, "sin-internet"):
                     web.serve_portal(args)
             store.assert_not_called()
@@ -2483,9 +2483,9 @@ class ModelOptionTests(unittest.TestCase):
                                 (["--arrancar-ollama", "--ia-url", "http://127.0.0.1:8080/v1"], None),  # un llama-server
                                 (["--arrancar-ollama", "--ia-url", "https://openrouter.ai/api/v1"], None)):
             args = cli.build_parser().parse_args(["web", "--datos", "datos", *flags])
-            with self.subTest(flags=flags), patch("dedalo.web.ensure_gowitness"), \
-                    patch("dedalo.web.PortalStore", side_effect=Stop), redirect_stdout(io.StringIO()), \
-                    patch("dedalo.web.modelo.ensure_running", return_value=(False, "")) as ensure:
+            with self.subTest(flags=flags), patch("keres.web.ensure_gowitness"), \
+                    patch("keres.web.PortalStore", side_effect=Stop), redirect_stdout(io.StringIO()), \
+                    patch("keres.web.modelo.ensure_running", return_value=(False, "")) as ensure:
                 with self.assertRaises(Stop):
                     web.serve_portal(args)
             if expected:
@@ -2499,7 +2499,7 @@ class SinInternetTests(unittest.TestCase):
 
     def store(self, env=None, **kwargs):
         with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ):
-            os.environ.pop("DEDALO_SIN_INTERNET", None)  # el equipo que pasa los tests puede tenerla puesta
+            os.environ.pop("KERES_SIN_INTERNET", None)  # el equipo que pasa los tests puede tenerla puesta
             os.environ.update(env or {})
             store = PortalStore(temporary, **kwargs)
             try:
@@ -2513,22 +2513,22 @@ class SinInternetTests(unittest.TestCase):
     def test_the_environment_turns_it_on(self):
         for value in ("1", "true", "TRUE", "sí", "Si", " 1 "):
             with self.subTest(value=value):
-                self.assertIs(self.store({"DEDALO_SIN_INTERNET": value}), True)
+                self.assertIs(self.store({"KERES_SIN_INTERNET": value}), True)
 
     def test_empty_or_zero_in_the_environment_stays_off(self):
         for value in ("", "0", "no", "false", "OFF", " 0 "):
             with self.subTest(value=value):
-                self.assertIs(self.store({"DEDALO_SIN_INTERNET": value}), False)
+                self.assertIs(self.store({"KERES_SIN_INTERNET": value}), False)
 
     def test_any_other_value_in_the_environment_turns_it_on(self):
         # Quien la pone es porque no quiere salidas: un valor que no se reconoce falla en cerrado, no en abierto.
         for value in ("yes", "on", "y", "verdadero", "2"):
             with self.subTest(value=value):
-                self.assertIs(self.store({"DEDALO_SIN_INTERNET": value}), True)
+                self.assertIs(self.store({"KERES_SIN_INTERNET": value}), True)
 
     def test_the_flag_wins_over_the_environment(self):
         self.assertIs(self.store(sin_internet=True), True)
-        self.assertIs(self.store({"DEDALO_SIN_INTERNET": "0"}, sin_internet=True), True)
+        self.assertIs(self.store({"KERES_SIN_INTERNET": "0"}, sin_internet=True), True)
 
     def test_the_web_command_has_the_flag_and_passes_it_to_the_portal(self):
         self.assertFalse(cli.build_parser().parse_args(["web"]).sin_internet)
@@ -2539,12 +2539,12 @@ class SinInternetTests(unittest.TestCase):
             pass
 
         # serve_portal resuelve el interruptor una vez (flag, si no la variable) y se lo pasa ya resuelto al portal.
-        sin_variable = {k: v for k, v in os.environ.items() if k != "DEDALO_SIN_INTERNET"}
+        sin_variable = {k: v for k, v in os.environ.items() if k != "KERES_SIN_INTERNET"}
         for flags, esperado in (([], False), (["--sin-internet"], True)):
             args = cli.build_parser().parse_args(["web", "--datos", "datos", *flags])
-            with self.subTest(flags=flags), patch("dedalo.web.ensure_gowitness"), \
+            with self.subTest(flags=flags), patch("keres.web.ensure_gowitness"), \
                     patch.dict(os.environ, sin_variable, clear=True), \
-                    patch("dedalo.web.PortalStore", side_effect=Stop) as store:
+                    patch("keres.web.PortalStore", side_effect=Stop) as store:
                 with self.assertRaises(Stop):
                     web.serve_portal(args)
             self.assertEqual(store.call_args.kwargs["sin_internet"], esperado)
@@ -2552,20 +2552,20 @@ class SinInternetTests(unittest.TestCase):
 
     def test_the_portal_updates_the_nvd_base_in_the_background_only_once_it_is_listening(self):
         args = cli.build_parser().parse_args(["web", "--datos", "datos"])
-        with patch("dedalo.web.ensure_gowitness"), patch("dedalo.web.PortalStore") as store, \
-                patch("dedalo.web.PortalServer", side_effect=OSError("no se pudo enlazar")), self.assertRaises(OSError):
+        with patch("keres.web.ensure_gowitness"), patch("keres.web.PortalStore") as store, \
+                patch("keres.web.PortalServer", side_effect=OSError("no se pudo enlazar")), self.assertRaises(OSError):
             web.serve_portal(args)
         store.return_value.actualizar_nvd_en_segundo_plano.assert_not_called()  # sin puerto, no descarga nada
         server = MagicMock()
         server.server_address = ("127.0.0.1", 1234)
         server.serve_forever.side_effect = KeyboardInterrupt
-        with patch("dedalo.web.ensure_gowitness"), patch("dedalo.web.PortalStore") as store, \
-                patch("dedalo.web.PortalServer", return_value=server), redirect_stdout(io.StringIO()):
+        with patch("keres.web.ensure_gowitness"), patch("keres.web.PortalStore") as store, \
+                patch("keres.web.PortalServer", return_value=server), redirect_stdout(io.StringIO()):
             web.serve_portal(args)
         store.return_value.actualizar_nvd_en_segundo_plano.assert_called_once_with()
 
     def test_without_arguments_the_command_starts_the_portal_and_opens_it(self):
-        with patch("dedalo.web.serve_portal", return_value=0) as serve:
+        with patch("keres.web.serve_portal", return_value=0) as serve:
             self.assertEqual(cli.main([]), 0)
         args = serve.call_args.args[0]
         self.assertEqual((args.command, args.abrir, args.arrancar_ollama), ("web", True, True))
@@ -2575,17 +2575,17 @@ class SinInternetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             explorador = Path(temporary) / "explorer.exe"
             explorador.touch()
-            with patch("dedalo.web.platform.uname", return_value=MagicMock(release="6.6.87.2-microsoft-standard-WSL2")), \
-                    patch("dedalo.web.EXPLORADOR_WSL", explorador), patch("dedalo.web.subprocess.run") as run, \
-                    patch("dedalo.web.webbrowser.open") as navegador:
+            with patch("keres.web.platform.uname", return_value=MagicMock(release="6.6.87.2-microsoft-standard-WSL2")), \
+                    patch("keres.web.EXPLORADOR_WSL", explorador), patch("keres.web.subprocess.run") as run, \
+                    patch("keres.web.webbrowser.open") as navegador:
                 web.abrir_navegador(url)
             self.assertEqual(run.call_args.args[0], [str(explorador), url])
             self.assertFalse(run.call_args.kwargs.get("shell"))
             navegador.assert_not_called()
             # Fuera de WSL, el navegador del propio sistema.
-            with patch("dedalo.web.platform.uname", return_value=MagicMock(release="6.12.0-kali-amd64")), \
-                    patch("dedalo.web.EXPLORADOR_WSL", explorador), patch("dedalo.web.subprocess.run") as run, \
-                    patch("dedalo.web.webbrowser.open") as navegador:
+            with patch("keres.web.platform.uname", return_value=MagicMock(release="6.12.0-kali-amd64")), \
+                    patch("keres.web.EXPLORADOR_WSL", explorador), patch("keres.web.subprocess.run") as run, \
+                    patch("keres.web.webbrowser.open") as navegador:
                 web.abrir_navegador(url)
             run.assert_not_called()
             navegador.assert_called_once_with(url)
@@ -2601,7 +2601,7 @@ class StopTests(unittest.TestCase):
                 marker.touch()
             from contextlib import redirect_stdout
             import io
-            with patch("dedalo.cli.gowitness.find_gowitness", return_value="fake"), patch("dedalo.cli.gowitness.find_chrome", return_value="fake"), patch("dedalo.cli.gowitness.scan_subnet", side_effect=scan), redirect_stdout(io.StringIO()):
+            with patch("keres.cli.gowitness.find_gowitness", return_value="fake"), patch("keres.cli.gowitness.find_chrome", return_value="fake"), patch("keres.cli.gowitness.scan_subnet", side_effect=scan), redirect_stdout(io.StringIO()):
                 result = cli.main(["capturar", str(ROOT / "ejemplos/escaneo.xml"), "-o", str(output), "--stop-file", str(marker)])
             self.assertEqual(result, 130)
             manifest = report.load_manifest(output)
@@ -2610,13 +2610,13 @@ class StopTests(unittest.TestCase):
             self.assertEqual(manifest["grupos"][1]["estado"], "pendiente")
 
 
-from dedalo import escaneo, parser
+from keres import escaneo, parser
 from tests.test_escaneo import nmap_falso
 
 
 class PortalEscaneoTests(unittest.TestCase):
     def setUp(self):
-        parche = patch("dedalo.web.exploits.actualizar_fuentes")
+        parche = patch("keres.web.exploits.actualizar_fuentes")
         parche.start()
         self.addCleanup(parche.stop)
         # ignore_cleanup_errors: en Windows el Nmap falso que se mata al relanzar un trozo deja su proceso
@@ -2658,7 +2658,7 @@ class PortalEscaneoTests(unittest.TestCase):
         # Si la importación falla tras registrarse en la base, se deshace entera y el escaneo queda
         # sin enlazar (reimportable al reabrir), no una importación a medias en el historial.
         scan_id = self.run_scan()
-        with patch("dedalo.web.write_scope_files", side_effect=OSError("disco lleno")), \
+        with patch("keres.web.write_scope_files", side_effect=OSError("disco lleno")), \
                 redirect_stderr(io.StringIO()):
             self.wait_scan(scan_id)
         with closing(self.store.database()) as con:
@@ -2941,7 +2941,7 @@ class PortalEscaneoTests(unittest.TestCase):
 
 class RutasEscaneoTests(unittest.TestCase):
     def setUp(self):
-        parche = patch("dedalo.web.exploits.actualizar_fuentes")
+        parche = patch("keres.web.exploits.actualizar_fuentes")
         parche.start()
         self.addCleanup(parche.stop)
         self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -2959,7 +2959,7 @@ class RutasEscaneoTests(unittest.TestCase):
         self.audit = self.store.create_audit({"nombre": "Cliente", "incluir": "10.0.0.0/24"})["id"]
 
     def request(self, route, data=None, headers=None):
-        values = {"Content-Type": "application/json", "X-Dedalo-Token": self.store.token}
+        values = {"Content-Type": "application/json", "X-Keres-Token": self.store.token}
         values.update(headers or {})
         request = urllib.request.Request(self.url + route, data=json.dumps(data).encode() if data is not None else None,
                                          headers=values)
@@ -2991,7 +2991,7 @@ class RutasEscaneoTests(unittest.TestCase):
         with patch.object(PortalStore, "scan") as scan, patch.object(PortalStore, "stop_scan") as stop, \
                 patch.object(PortalStore, "scan_summary") as resumen:
             for ruta in rutas:
-                for cabeceras in ({"X-Dedalo-Token": "wrong"}, {"Origin": "https://example.org"}):
+                for cabeceras in ({"X-Keres-Token": "wrong"}, {"Origin": "https://example.org"}):
                     with self.subTest(ruta=ruta, cabeceras=cabeceras):
                         self.assertEqual(self.request(ruta, {"presets": ["rapido"]}, cabeceras)[0], 403)
         scan.assert_not_called()

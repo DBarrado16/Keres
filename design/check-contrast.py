@@ -1,10 +1,10 @@
-"""Verificación por tema de los colores usados por Dedalo, sin dependencias."""
+"""Verificación por tema de los colores usados por Keres, sin dependencias."""
 import json
 from pathlib import Path
 import re
 
 root = Path(__file__).resolve().parent.parent
-css = (root / "dedalo/static/style.css").read_text(encoding="utf-8-sig")
+css = (root / "keres/static/style.css").read_text(encoding="utf-8-sig")
 
 def luminance(color):
     values = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]

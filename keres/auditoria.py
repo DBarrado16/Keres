@@ -1012,7 +1012,7 @@ def import_capture_history(con: sqlite3.Connection, import_id: str, options: dic
 
 def _nmap_xml_del_host(con: sqlite3.Connection, root: Path, ip: str, execution_id: str) -> tuple[str, bool]:
     """El `<host>` de `ip` tal cual salió en los Nmap XML originales de una ejecución: el Nmap entero de ese
-    equipo (SO, scripts, traza…), no solo lo que Dédalo interpreta. ("", False) si no hay XML o no lo trae."""
+    equipo (SO, scripts, traza…), no solo lo que Keres interpreta. ("", False) si no hay XML o no lo trae."""
     for row in con.execute("SELECT ruta FROM evidencia WHERE ejecucion_id = ? AND tipo = 'nmap' ORDER BY id",
                            (execution_id,)):
         try:

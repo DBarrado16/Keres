@@ -20,9 +20,9 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, str(Path.cwd()))
 try:
-    from dedalo import auditoria, db, report, web
+    from keres import auditoria, db, report, web
 except ImportError:
-    sys.exit("Ejecútalo desde la carpeta del repo de Dédalo.")
+    sys.exit("Ejecútalo desde la carpeta del repo de Keres.")
 
 ACTIVE = {"en_cola", "en_curso", "deteniendo"}
 
@@ -75,12 +75,12 @@ def main():
     source = Path(sys.argv[1])
     if not source.is_dir():
         sys.exit("No existe la carpeta indicada.")
-    with tempfile.TemporaryDirectory(prefix="dedalo-ensayo-", ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix="keres-ensayo-", ignore_cleanup_errors=True) as tmp:
         copy = Path(tmp) / "portal_datos"
         shutil.copytree(source, copy, ignore=shutil.ignore_patterns(".portal.lock"))
         before = old_runs(copy)
         print(f"Copia en carpeta temporal. Ejecuciones antiguas (con trabajo.json): {len(before)}; "
-              f"base previa: {'sí' if (copy / 'dedalo.sqlite3').exists() else 'no'}")
+              f"base previa: {'sí' if (copy / 'keres.sqlite3').exists() else 'no'}")
 
         store, first, warnings = start(copy)
         try:

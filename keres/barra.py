@@ -1,7 +1,7 @@
 """Quemar una barra de direcciones (estilo navegador) con la URL en una captura.
 
 No conecta con nada: recompone una imagen ya capturada. Se usa Chrome (el que ya detecta
-Dédalo) para fotografiar un HTML con la barra + la imagen, y así no hace falta ninguna
+Keres) para fotografiar un HTML con la barra + la imagen, y así no hace falta ninguna
 librería de imágenes. El tamaño se lee de la cabecera PNG, sin dependencias.
 """
 

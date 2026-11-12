@@ -7,7 +7,7 @@ import urllib.error
 import urllib.request
 from contextlib import closing
 
-from dedalo.web import PortalStore, PortalServer
+from keres.web import PortalStore, PortalServer
 
 
 def sembrar_captura(con):
@@ -86,7 +86,7 @@ class VersionEndpointTests(unittest.TestCase):
     def pedir(self, data=None, token=True):
         headers = {"Content-Type": "application/json"}
         if token:
-            headers["X-Dedalo-Token"] = self.store.token
+            headers["X-Keres-Token"] = self.store.token
         req = urllib.request.Request(self.url + "/api/version-config",
                                      data=json.dumps(data).encode() if data is not None else None, headers=headers)
         try:

@@ -1,10 +1,10 @@
-/* Dedalo: la jerarquía sigue ejecución > subred > IP > captura. */
+/* Keres: la jerarquía sigue ejecución > subred > IP > captura. */
 /* avoid-ai-design-ignore-file: SD2 -- User explicitly requested SilentForce's black/red palette (https://silentforce.io/style.css). */
-@font-face { font-family: "Dedalo Display"; src: local("Bahnschrift"); font-display: swap; }
+@font-face { font-family: "Keres Display"; src: local("Bahnschrift"); font-display: swap; }
 :root {
   color-scheme: light;
   --font-ui: Tahoma, Verdana, sans-serif;
-  --font-heading: "Dedalo Display", Tahoma, sans-serif;
+  --font-heading: "Keres Display", Tahoma, sans-serif;
   --font-data: Consolas, "Liberation Mono", monospace;
   --ground: #f0f0f0;
   --surface: #ffffff;

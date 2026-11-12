@@ -7,7 +7,7 @@ from urllib.request import url2pathname
 import zlib
 from pathlib import Path
 
-from dedalo import barra
+from keres import barra
 
 
 def png(w, h):

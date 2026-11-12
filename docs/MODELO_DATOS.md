@@ -1,6 +1,6 @@
 # Modelo de datos (bloque 1)
 
-Base SQLite propia de Dedalo. Es la única fuente de verdad del portal: sustituye a los `trabajo.json` e `inventario.json` sueltos. Los archivos pesados (Nmap originales, capturas, bases de gowitness) siguen en disco y la base guarda su ruta y su huella.
+Base SQLite propia de Keres. Es la única fuente de verdad del portal: sustituye a los `trabajo.json` e `inventario.json` sueltos. Los archivos pesados (Nmap originales, capturas, bases de gowitness) siguen en disco y la base guarda su ruta y su huella.
 
 ## Piezas y relaciones
 
@@ -215,7 +215,7 @@ CREATE TABLE vulnerabilidad (
   estado        TEXT NOT NULL DEFAULT ''    -- 'ok' o 'sin_datos'
 );
 
--- Catálogo curado de credenciales por defecto, volcado del fichero dedalo/datos/credenciales.json
+-- Catálogo curado de credenciales por defecto, volcado del fichero keres/datos/credenciales.json
 -- al arrancar (se refresca cuando su huella cambia; la huella se guarda en config).
 CREATE TABLE credencial_catalogo (
   id           INTEGER PRIMARY KEY,
@@ -252,7 +252,7 @@ CREATE TABLE config (
 );
 ```
 
-La migración 1 añade índices para las búsquedas habituales: ejecuciones por auditoría, observaciones por servicio y por activo, y capturas por servicio. La migración 2 reconstruye `ejecucion` para admitir el tipo `descubrimiento` y para que borrar una importación borre también las capturas que salieron de ella; añade el índice por `origen_id`. La migración 3 la reconstruye otra vez para admitir el tipo `analisis` y crea la tabla `prioridad` con un índice por activo (el de ejecución ya lo da su `UNIQUE`). La migración 4 la reconstruye para admitir el tipo `credenciales` y crea `credencial_catalogo` (con índice por servicio), `credencial_resultado` (con índice por activo) y `config`. La migración 5 la reconstruye para admitir el tipo `version` y crea `deteccion` (lecturas de producto/versión desde la captura, con índice por servicio). La migración 6 la reconstruye para admitir el tipo `vuln` y crea `cve` y `cve_cpe` (con índices por producto y por CVE) y `vulnerabilidad` (con índices por servicio y por ejecución). La migración 7 añade a `ejecucion` la columna `manifiesto_registrado` (sin reconstruir la tabla; ver «Reconciliación al arrancar» en el paso 4). La migración 8 crea `captura_bloqueo` (lo que el proxy de alcance cortó en cada web, con índice por captura). El esquema exacto está en `dedalo/db.py`.
+La migración 1 añade índices para las búsquedas habituales: ejecuciones por auditoría, observaciones por servicio y por activo, y capturas por servicio. La migración 2 reconstruye `ejecucion` para admitir el tipo `descubrimiento` y para que borrar una importación borre también las capturas que salieron de ella; añade el índice por `origen_id`. La migración 3 la reconstruye otra vez para admitir el tipo `analisis` y crea la tabla `prioridad` con un índice por activo (el de ejecución ya lo da su `UNIQUE`). La migración 4 la reconstruye para admitir el tipo `credenciales` y crea `credencial_catalogo` (con índice por servicio), `credencial_resultado` (con índice por activo) y `config`. La migración 5 la reconstruye para admitir el tipo `version` y crea `deteccion` (lecturas de producto/versión desde la captura, con índice por servicio). La migración 6 la reconstruye para admitir el tipo `vuln` y crea `cve` y `cve_cpe` (con índices por producto y por CVE) y `vulnerabilidad` (con índices por servicio y por ejecución). La migración 7 añade a `ejecucion` la columna `manifiesto_registrado` (sin reconstruir la tabla; ver «Reconciliación al arrancar» en el paso 4). La migración 8 crea `captura_bloqueo` (lo que el proxy de alcance cortó en cada web, con índice por captura). El esquema exacto está en `keres/db.py`.
 
 La situación de alcance de un activo (en alcance, excluido o fuera) **no se guarda**: se calcula con las reglas vigentes. Así, cambiar el alcance nunca deja datos desactualizados.
 
@@ -267,10 +267,10 @@ evidencia (imagen) ← captura → servicio 443/tcp → activo 10.10.5.3 → aud
 
 ## Archivos y migraciones
 
-- La base se guarda en `portal_datos/dedalo.sqlite3`, ya excluida de git por `*.sqlite3`.
+- La base se guarda en `portal_datos/keres.sqlite3`, ya excluida de git por `*.sqlite3`. Si la carpeta trae `dedalo.sqlite3` (Dédalo 1.0) y no hay base de Keres, `db.connect` la copia con la API de copia de SQLite y deja el original; el esquema es el mismo, sin migración nueva.
 - `portal_datos/gorod-bloqueado.json` no es historial: recuerda que en este equipo el motor `gorod` no puede arrancar porque el antivirus bloquea su ayudante `leakless.exe` (README, «Detalles y límites»). Borrarlo hace que la siguiente captura vuelva a probar `gorod`.
 - Se abre con `PRAGMA foreign_keys = ON` y `journal_mode = WAL`, que permite leer mientras se escribe.
-- Las migraciones son funciones numeradas en `dedalo/db.py` (`1: esquema inicial`, `2: …`). La base guarda su versión en `PRAGMA user_version` y al abrirla se aplican en una transacción las que falten. Nunca se edita una migración ya publicada; se añade otra.
+- Las migraciones son funciones numeradas en `keres/db.py` (`1: esquema inicial`, `2: …`). La base guarda su versión en `PRAGMA user_version` y al abrirla se aplican en una transacción las que falten. Nunca se edita una migración ya publicada; se añade otra.
 - La migración 9 reconstruye `ejecucion` para añadir el tipo `escaneo` al `CHECK`, como las anteriores que cambiaron ese `CHECK`; no crea tablas nuevas.
 - La migración 10 añade los índices que faltaban en columnas hijas de claves foráneas: `captura(evidencia_id)`, `deteccion(ejecucion_id)` y `credencial_resultado(ejecucion_id)`. Sin índice, borrar una fila padre recorre entera la tabla hija; al borrar una captura, cada imagen recorría `captura`. Toda clave foránea nueva lleva índice en su columna hija (lo comprueba `tests/test_db.py`).
 - La migración 11 crea `respuesta_http`: por captura, las cabeceras, tecnologías, TLS y código fuente (HTML, con tope de 512 KB y marca `html_truncado`) que gowitness vio, para el paquete de priorización con IA. Se guarda al volcar los resultados (`record_captures`) leyendo la base de gowitness en disco, sin conectar con nadie; repetir el volcado la sustituye y borrar la captura la borra. El Nmap entero no se duplica en la base: los XML originales ya son evidencia `nmap` y el paquete extrae de ellos el `<host>` de cada IP en alcance.

@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from dedalo import cve, db, vulnerabilidades
-from dedalo.auditoria import set_config
+from keres import cve, db, vulnerabilidades
+from keres.auditoria import set_config
 
 CPE_HTTPD = "cpe:/a:apache:http_server:2.4.49"
 CPE_SIN_VERSION = "cpe:/a:apache:http_server"

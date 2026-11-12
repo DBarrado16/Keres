@@ -1,4 +1,4 @@
-"""Base SQLite propia de Dedalo: conexión y migraciones numeradas.
+"""Base SQLite propia de Keres: conexión y migraciones numeradas.
 
 El esquema y su significado están en docs/MODELO_DATOS.md. Una migración ya
 publicada nunca se edita: los cambios se añaden como una migración nueva.
@@ -6,10 +6,13 @@ publicada nunca se edita: los cambios se añaden como una migración nueva.
 
 from __future__ import annotations
 
+from contextlib import closing
+import os
 from pathlib import Path
 import sqlite3
 
-FILENAME = "dedalo.sqlite3"
+FILENAME = "keres.sqlite3"
+PREVIOUS_FILENAME = "dedalo.sqlite3"  # Keres nace de Dédalo 1.0: se adopta su base, ver adopt_previous_database
 
 MIGRATIONS = {
     1: """
@@ -402,7 +405,7 @@ def migrate(con: sqlite3.Connection) -> int:
     latest = max(MIGRATIONS)
     current = con.execute("PRAGMA user_version").fetchone()[0]
     if current > latest:
-        raise ValueError(f"La base de datos es de una versión más nueva de Dedalo (esquema {current}); actualiza el programa.")
+        raise ValueError(f"La base de datos es de una versión más nueva de Keres (esquema {current}); actualiza el programa.")
     if current == latest:
         return latest
     enforced = con.execute("PRAGMA foreign_keys").fetchone()[0]
@@ -423,9 +426,31 @@ def migrate(con: sqlite3.Connection) -> int:
     return latest
 
 
+def adopt_previous_database(folder: Path) -> None:
+    """Keres nace de Dédalo 1.0: si la carpeta trae `dedalo.sqlite3` y aún no hay base propia, la copia.
+
+    Usa la API de copia de SQLite (coherente aunque haya WAL) y mueve el resultado al
+    nombre final solo si salió entero. El original queda intacto como copia de seguridad.
+    """
+    target = folder / FILENAME
+    previous = folder / PREVIOUS_FILENAME
+    if target.exists() or not previous.is_file():
+        return
+    partial = folder / f"{FILENAME}-copiando"
+    try:
+        with closing(sqlite3.connect(previous, timeout=30)) as source, closing(sqlite3.connect(partial)) as copy:
+            source.backup(copy)
+        os.replace(partial, target)
+    finally:
+        for leftover in (partial, Path(f"{partial}-wal"), Path(f"{partial}-shm")):
+            leftover.unlink(missing_ok=True)
+
+
 def connect(root: str | Path) -> sqlite3.Connection:
     """Abre (o crea) la base de una carpeta de datos, ya migrada."""
-    con = sqlite3.connect(Path(root).resolve() / FILENAME, timeout=30)
+    folder = Path(root).resolve()
+    adopt_previous_database(folder)
+    con = sqlite3.connect(folder / FILENAME, timeout=30)
     con.row_factory = sqlite3.Row
     try:
         # foreign_keys se activa en cada conexión; WAL permite leer mientras se escribe.

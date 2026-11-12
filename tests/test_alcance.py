@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from dedalo import gowitness, probador, redes, targets
+from keres import gowitness, probador, redes, targets
 
 
 class AlcanceTests(unittest.TestCase):

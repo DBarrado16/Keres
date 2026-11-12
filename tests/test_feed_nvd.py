@@ -8,7 +8,7 @@ import tracemalloc
 import unittest
 from unittest import mock
 
-from dedalo import cve
+from keres import cve
 from tests.test_red_externa import cve_nvd
 
 

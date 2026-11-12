@@ -125,7 +125,7 @@ def escanear_trozo(nmap: str, preset: str, dentro: list[str], excluidas: list[st
     """Lanza Nmap sobre un trozo y espera a que acabe (o a que `parar()` devuelva True).
 
     Sin shell: la lista de argumentos la arma el código y las IP van en ficheros que escribe
-    Dédalo (`objetivos.txt`, `excluir.txt`) dentro de `carpeta`, que es también el directorio
+    Keres (`objetivos.txt`, `excluir.txt`) dentro de `carpeta`, que es también el directorio
     de trabajo de Nmap. Ningún texto del usuario llega a la línea de comandos."""
     if preset not in PRESETS:
         raise ValueError(f"Preset de escaneo desconocido: {preset}")
@@ -182,7 +182,7 @@ def limpiar_hosts(hosts: list[Host], puertos_sondeados: int | None = None) -> li
         if tope is not None and len(host.ports) >= tope:
             abiertos = len(host.ports)
             host.ports = {}
-            host.scripts.append({"id": "dedalo-todos-los-puertos",
+            host.scripts.append({"id": "keres-todos-los-puertos",
                                  "output": f"responde en todos los puertos ({abiertos} abiertos)"})
         limpios.append(host)
     return limpios

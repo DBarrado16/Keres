@@ -2,7 +2,7 @@ import json
 import re
 import unittest
 
-from dedalo import prioridad
+from keres import prioridad
 
 
 def service(port, name, product=""):

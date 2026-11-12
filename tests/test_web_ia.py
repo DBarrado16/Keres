@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from dedalo import auditoria, modelo
-from dedalo.web import PortalStore
+from keres import auditoria, modelo
+from keres.web import PortalStore
 from tests.test_modelo import FakeResponse
 from tests import test_web as _web  # sin traer PortalTests al módulo: el cargador de unittest lo repetiría
 
@@ -20,7 +20,7 @@ class IaConfigTests(unittest.TestCase):
     payload, settled, until = _web.PortalTests.payload, _web.PortalTests.settled, staticmethod(_web.PortalTests.until)
 
     def analyse(self, job_id, ask=None):
-        with patch("dedalo.web.modelo.generate", side_effect=ask or _web.model_answering()):
+        with patch("keres.web.modelo.generate", side_effect=ask or _web.model_answering()):
             self.store.analyze(job_id)
             return self.settled(job_id)
 
@@ -35,7 +35,7 @@ class IaConfigTests(unittest.TestCase):
         self.assertEqual((cfg["externo"], cfg["aceptado"], cfg["host"]), (True, False, "openrouter.ai"))
         self.assertIn("openrouter.ai", cfg["aviso"])
         self.assertIn("HTML", cfg["aviso"])  # el aviso nombra lo que sale, también el trozo de HTML de las webs
-        with patch("dedalo.web.modelo.generate") as generate:
+        with patch("keres.web.modelo.generate") as generate:
             with self.assertRaisesRegex(ValueError, "acepta en el portal"):
                 self.store.analyze(job["id"])
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/analizar", {})[0], 400)
@@ -52,7 +52,7 @@ class IaConfigTests(unittest.TestCase):
             try:
                 cfg = store.ia_config()
                 self.assertEqual((cfg["externo"], cfg["aceptado"]), (True, False))
-                with patch("dedalo.web.modelo.generate") as generate, self.assertRaisesRegex(ValueError, "acepta en el portal"):
+                with patch("keres.web.modelo.generate") as generate, self.assertRaisesRegex(ValueError, "acepta en el portal"):
                     store.analyze("cualquiera")
                 generate.assert_not_called()
             finally:
@@ -81,7 +81,7 @@ class IaConfigTests(unittest.TestCase):
     def test_the_key_appears_in_no_answer_of_the_portal(self):
         job = self.create()
         with patch.dict(os.environ, {modelo.CLAVE_IA_ENV: "secreta-xyz"}), \
-                patch("dedalo.web.modelo.list_models", side_effect=ValueError("No se pudo hablar con el servidor")):
+                patch("keres.web.modelo.list_models", side_effect=ValueError("No se pudo hablar con el servidor")):
             self.assertTrue(self.store.ia_config()["clave_definida"])
             self.assertTrue(self.store.set_ia_config(EXTERNO | {"acepta": True})["clave_definida"])
             answers = [json.dumps(self.store.ia_config()), json.dumps(self.store.version_config()),

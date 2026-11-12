@@ -84,7 +84,7 @@ def find_gowitness(explicit: str | None) -> str:
     # se sitúa en la del repo; un gowitness.exe dejado en ella no debe ejecutarse (como en modelo.find_ollama).
     if found and Path(found).resolve().parent != Path.cwd().resolve():
         return str(Path(found).resolve())
-    raise ValueError("No encuentro gowitness v3. Ejecuta «python -m dedalo instalar», déjalo en bin/ o en el PATH, o usa --gowitness.")
+    raise ValueError("No encuentro gowitness v3. Ejecuta «python -m keres instalar», déjalo en bin/ o en el PATH, o usa --gowitness.")
 
 
 def installed_version(binary: str) -> str | None:
@@ -187,7 +187,7 @@ def find_chrome(explicit: str | None) -> str:
         if found := shutil.which(name):
             return str(Path(found).resolve())
     raise ValueError("No se encuentra Chrome, Chromium ni Edge instalado. Instala uno o indica su ruta con "
-                     "--chrome: Dédalo no deja que gowitness descargue un navegador sin verificar.")
+                     "--chrome: Keres no deja que gowitness descargue un navegador sin verificar.")
 
 
 class GorodBlocked(subprocess.CalledProcessError):

@@ -25,13 +25,13 @@ from . import targets
 OLLAMA = "http://127.0.0.1:11434"
 IA_URL = OLLAMA + "/v1"  # el /v1 de Ollama: la dirección que se propone mientras el operador no elija otra
 # Modelo pequeño por defecto, que corra en equipos modestos; se cambia con --modelo, con
-# DEDALO_MODELO o eligiendo otro en el portal.
+# KERES_MODELO o eligiendo otro en el portal.
 DEFAULT_MODEL = "llama3.2:3b"
 _MODEL_NAME = re.compile(r"[\w.:/-]{1,200}")
 # La clave del servidor de IA va en una variable de entorno, nunca en la base, en el repo ni en una respuesta
 # del portal. No se lee OPENAI_API_KEY ni OPENROUTER_API_KEY: una clave pensada para otro servicio no debe
 # poder salir hacia el que se configure aquí por descuido.
-CLAVE_IA_ENV = "DEDALO_IA_CLAVE"
+CLAVE_IA_ENV = "KERES_IA_CLAVE"
 MAX_RESPUESTA = 16 * 1024 * 1024  # tope de lo que se lee de un servidor de IA; una respuesta real son unos KB
 
 # Motor opcional por API de Claude (a conciencia; los datos salen del equipo). La clave va en
@@ -81,7 +81,7 @@ def check_url(url: str, sin_internet: bool = False) -> tuple[str, bool]:
 
     Un servidor de otra máquina, aunque sea de la red del laboratorio, es externo: los datos salen de este
     equipo. Externo exige https (así la clave nunca viaja en claro) y no se admite con `sin_internet`. La URL no
-    puede llevar usuario, contraseña, parámetros ni fragmento: la clave va en DEDALO_IA_CLAVE.
+    puede llevar usuario, contraseña, parámetros ni fragmento: la clave va en KERES_IA_CLAVE.
     """
     if not isinstance(url, str) or not url.strip():
         raise ValueError("Falta la dirección del servidor de IA (por ejemplo, http://127.0.0.1:11434/v1).")
@@ -153,7 +153,7 @@ def check_destino(url: str, aceptado: str, sin_internet: bool) -> tuple[str, boo
 
 
 def clave_ia() -> str:
-    """La clave del servidor de IA (DEDALO_IA_CLAVE), o vacío si no hay: los servidores locales no la piden."""
+    """La clave del servidor de IA (KERES_IA_CLAVE), o vacío si no hay: los servidores locales no la piden."""
     return os.environ.get(CLAVE_IA_ENV, "").strip()
 
 
@@ -253,7 +253,7 @@ def ensure_running(host: str = OLLAMA, wait: float = 20) -> tuple[bool, str]:
                        "disponible hasta que lo instales (https://ollama.com).")
     failed = (f"No se pudo arrancar Ollama ({binary}): el portal funciona, pero la priorización con IA "
               "no estará disponible hasta que lo arranques.")
-    # Donde Dédalo lo va a buscar: el puerto de --ollama o, si no lo lleva, el de su esquema.
+    # Donde Keres lo va a buscar: el puerto de --ollama o, si no lo lleva, el de su esquema.
     address = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
     port = parts.port or (443 if parts.scheme == "https" else 80)
     env = {**os.environ, "OLLAMA_HOST": f"{address}:{port}", "OLLAMA_NO_CLOUD": "1"}
