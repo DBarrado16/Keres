@@ -131,6 +131,11 @@ def _cloud(name: str) -> bool:
     return tag == "cloud" or tag.endswith("-cloud")
 
 
+def aceptado_para(url: str, aceptado: str) -> bool:
+    """Si el servidor que el operador aceptó (`aceptado`, un host) es el de esta URL. La regla está solo aquí."""
+    return bool(aceptado) and host_de(url) == aceptado.lower()
+
+
 def check_destino(url: str, aceptado: str, sin_internet: bool) -> tuple[str, bool]:
     """La URL validada y si es externa; un servidor externo solo pasa si el operador aceptó ese servidor.
 
@@ -138,19 +143,27 @@ def check_destino(url: str, aceptado: str, sin_internet: bool) -> tuple[str, boo
     de URL a mitad de un análisis corta el envío de la pregunta siguiente.
     """
     base, externo = check_url(url, sin_internet)
-    if externo and host_de(base) != (aceptado or "").lower():
+    if externo and not aceptado_para(base, aceptado):
         raise ValueError(f"Antes de usar el servidor de IA {host_de(base)}, acepta en el portal que los datos "
                          "del cliente salen de este equipo hacia él.")
     return base, externo
 
 
+def clave_ia() -> str:
+    """La clave del servidor de IA (DEDALO_IA_CLAVE), o vacío si no hay: los servidores locales no la piden."""
+    return os.environ.get(CLAVE_IA_ENV, "").strip()
+
+
 def _cabeceras() -> dict:
     """Las cabeceras de una petición: la clave, si hay, solo llega aquí tras pasar por check_destino (https o loopback)."""
     cabeceras = {"Content-Type": "application/json"}
-    clave = os.environ.get(CLAVE_IA_ENV, "").strip()
-    if clave:
+    if clave := clave_ia():
         cabeceras["Authorization"] = f"Bearer {clave}"
     return cabeceras
+
+
+def _es_timeout(exc: Exception) -> bool:
+    return isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
 
 
 def list_models(url: str = IA_URL, timeout: int = 5, *, aceptado: str = "", sin_internet: bool = False) -> list[dict]:
@@ -162,11 +175,11 @@ def list_models(url: str = IA_URL, timeout: int = 5, *, aceptado: str = "", sin_
     base, externo = check_destino(url, aceptado, sin_internet)
     try:
         entries = _pedir(base + "/models", None, timeout)["data"]
+        names = [entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+                 and _MODEL_NAME.fullmatch(entry["id"])]
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as exc:
         raise ValueError(f"No se pudo hablar con el servidor de IA en {base}: {exc}. "
                          "¿Está arrancado, y la dirección acaba en /v1?") from exc
-    names = [entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)
-             and _MODEL_NAME.fullmatch(entry["id"])] if isinstance(entries, list) else []
     if not externo:
         names = [name for name in names if not _cloud(name)]
     return sorted(({"nombre": name} for name in names), key=lambda model: model["nombre"].lower())
@@ -240,10 +253,10 @@ def ensure_running(host: str = OLLAMA, wait: float = 20) -> tuple[bool, str]:
     return False, failed
 
 
-def _pedir(url: str, cuerpo: dict | None, timeout: int):
+def _pedir(url: str, cuerpo: dict | None, timeout: int, cabeceras: dict | None = None):
     """Una petición al servidor de IA (POST con `cuerpo`, o GET sin él) y su respuesta ya leída como JSON."""
     data = json.dumps(cuerpo).encode("utf-8") if cuerpo is not None else None
-    request = urllib.request.Request(url, data=data, headers=_cabeceras())
+    request = urllib.request.Request(url, data=data, headers=cabeceras or _cabeceras())
     try:
         with _OPENER.open(request, timeout=timeout) as response:
             return json.loads(response.read())
@@ -282,7 +295,7 @@ def generate(prompt: str, model: str, url: str = IA_URL, timeout: int = 120, sch
         text = cuerpo["choices"][0]["message"]["content"]
     # URLError es OSError; JSON roto es ValueError; una respuesta cortada es HTTPException.
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, http.client.HTTPException) as exc:
-        if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+        if _es_timeout(exc):
             raise ValueError(f"El modelo «{model}» tardó más de {timeout} s en responder. "
                              "Prueba con un modelo más pequeño.") from exc
         pista = " ¿Falta /v1 al final de la dirección?" if getattr(exc, "code", None) == 404 else ""
@@ -307,16 +320,13 @@ def generate_claude(prompt: str, model: str, api_key: str | None = None, timeout
     clave = api_key or os.environ.get(CLAVE_ENV)
     if not clave:
         raise ValueError(f"Falta la clave de la API de Claude: define la variable de entorno {CLAVE_ENV}.")
-    data = json.dumps({"model": model, "max_tokens": 1024,
-                       "messages": [{"role": "user", "content": prompt}]})
-    request = urllib.request.Request(url, data=data.encode("utf-8"), headers={
-        "Content-Type": "application/json", "x-api-key": clave, "anthropic-version": CLAUDE_VERSION})
+    cuerpo = {"model": model, "max_tokens": 1024, "messages": [{"role": "user", "content": prompt}]}
+    cabeceras = {"Content-Type": "application/json", "x-api-key": clave, "anthropic-version": CLAUDE_VERSION}
     try:
-        with _OPENER.open(request, timeout=timeout) as response:
-            cuerpo = json.loads(response.read())
-        texto = next((b.get("text") for b in cuerpo.get("content", []) if b.get("type") == "text"), None)
+        respuesta = _pedir(url, cuerpo, timeout, cabeceras)
+        texto = next((b.get("text") for b in respuesta.get("content", []) if b.get("type") == "text"), None)
     except (OSError, ValueError, AttributeError, http.client.HTTPException) as exc:
-        if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+        if _es_timeout(exc):
             raise ValueError(f"La API de Claude tardó más de {timeout} s en responder.") from exc
         raise ValueError(f"No se pudo usar la API de Claude con «{model}»: {exc}.") from exc
     if not isinstance(texto, str):

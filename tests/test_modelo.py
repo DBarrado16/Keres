@@ -237,22 +237,15 @@ class ModelTests(unittest.TestCase):
         with patch.object(modelo._OPENER, "open", side_effect=urllib.error.URLError("refused")):
             with self.assertRaisesRegex(ValueError, "servidor"):
                 modelo.list_models()
-        for body in (b"no es json", b"{}", b'{"data": 3}'):
-            with self.subTest(body=body), answering(body):
-                try:
-                    self.assertEqual(modelo.list_models(), [])  # sin entradas útiles: lista vacía, no un error
-                except ValueError as exc:
-                    self.assertIn("servidor", str(exc))
+        for body in (b"no es json", b"{}", b'{"data": 3}'):  # sin una lista en «data», no hay lista que ofrecer
+            with self.subTest(body=body), answering(body), self.assertRaisesRegex(ValueError, "servidor"):
+                modelo.list_models()
 
-    def test_explains_when_the_server_is_unreachable(self):
-        with patch.object(modelo._OPENER, "open", side_effect=urllib.error.URLError("refused")):
-            with self.assertRaisesRegex(ValueError, "No se pudo usar"):
-                modelo.generate("p", "llama3.2:3b")
-
-    def test_explains_when_the_server_stops_mid_answer(self):
-        with patch.object(modelo._OPENER, "open", side_effect=http.client.IncompleteRead(b"{")):
-            with self.assertRaisesRegex(ValueError, "No se pudo usar"):
-                modelo.generate("p", "llama3.2:3b")
+    def test_explains_when_the_server_is_unreachable_or_stops_mid_answer(self):
+        for failure in (urllib.error.URLError("refused"), http.client.IncompleteRead(b"{")):
+            with self.subTest(failure=failure), patch.object(modelo._OPENER, "open", side_effect=failure):
+                with self.assertRaisesRegex(ValueError, "No se pudo usar"):
+                    modelo.generate("p", "llama3.2:3b")
 
     def test_a_slow_model_says_it_took_too_long(self):
         with patch.object(modelo._OPENER, "open", side_effect=TimeoutError("timed out")):

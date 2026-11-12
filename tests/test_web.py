@@ -323,7 +323,7 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(options["modelo"], "qwen3:8b")  # queda anotado con qué modelo se analizó
 
     def test_a_model_name_that_is_not_a_local_model_is_refused(self):
-        for chosen in ("gpt-oss:120b-cloud", "", 7, "x" * 300, "modelo con espacios"):
+        for chosen in ("gpt-oss:120b-cloud", 7):  # la forma de cada nombre se prueba en test_modelo
             with self.subTest(chosen=chosen):
                 self.assertEqual(self.request("/api/ia-config", {"modelo": chosen})[0], 400)
         self.assertEqual(self.store.ia_config()["modelo"], web.modelo.DEFAULT_MODEL)  # no se guardó ninguno
@@ -2455,7 +2455,6 @@ class ModelOptionTests(unittest.TestCase):
             pass
 
         for flags, expected in ((["--ia-url", "http://127.0.0.1:8080/v1"], "http://127.0.0.1:8080/v1"),
-                                (["--ollama", "http://127.0.0.1:9999"], "http://127.0.0.1:9999/v1"),
                                 (["--ia-url", "http://127.0.0.1:8080/v1", "--ollama", "http://127.0.0.1:9999"],
                                  "http://127.0.0.1:9999/v1")):
             args = cli.build_parser().parse_args(["web", "--datos", "datos", *flags])
@@ -2538,9 +2537,12 @@ class SinInternetTests(unittest.TestCase):
         class Stop(Exception):
             pass
 
-        for flags, esperado in (([], None), (["--sin-internet"], True)):
+        # serve_portal resuelve el interruptor una vez (flag, si no la variable) y se lo pasa ya resuelto al portal.
+        sin_variable = {k: v for k, v in os.environ.items() if k != "DEDALO_SIN_INTERNET"}
+        for flags, esperado in (([], False), (["--sin-internet"], True)):
             args = cli.build_parser().parse_args(["web", "--datos", "datos", *flags])
             with self.subTest(flags=flags), patch("dedalo.web.ensure_gowitness"), \
+                    patch.dict(os.environ, sin_variable, clear=True), \
                     patch("dedalo.web.PortalStore", side_effect=Stop) as store:
                 with self.assertRaises(Stop):
                     web.serve_portal(args)

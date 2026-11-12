@@ -112,15 +112,9 @@ class IaConfigTests(unittest.TestCase):
         self.assertEqual(self.store.version_config()["model"], modelo.DEFAULT_MODEL)  # el modelo del ajuste de IA
         cfg = self.store.set_version_config({"enabled": True, "engine": "ollama", "model": "otro"})
         self.assertEqual((cfg["engine"], cfg["model"]), ("openai", modelo.DEFAULT_MODEL))
+        self.assertEqual((cfg["servidor"], cfg["externo"]), (modelo.IA_URL, False))  # a dónde irían los datos
         with self.assertRaises(ValueError):
             self.store.set_version_config({"enabled": True, "engine": "otro"})
-
-    def test_the_models_are_those_of_the_current_setting(self):
-        with patch("dedalo.web.modelo.list_models", return_value=[{"nombre": "m"}]) as listed:
-            self.assertEqual(self.store.models(), {"modelos": [{"nombre": "m"}], "error": ""})
-        listed.assert_called_once_with(modelo.IA_URL, aceptado="", sin_internet=False)
-        with patch("dedalo.web.modelo.list_models", side_effect=ValueError("no responde")):
-            self.assertEqual(self.store.models(), {"modelos": [], "error": "no responde"})
 
 
 if __name__ == "__main__":

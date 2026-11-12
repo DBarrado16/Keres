@@ -428,13 +428,14 @@ function iaWhyNot() {  // por qué no se puede analizar ahora, o "" si se puede
   if (iaConfig.externo && !iaConfig.aceptado) return "Acepta que los datos salgan hacia " + iaConfig.host;
   return "";
 }
+async function loadModelList() {
+  try { models = await request("/api/modelos"); }
+  catch (error) { models = {modelos: [], error: error.message}; }
+}
 async function loadModels(force = false) {
   try { iaConfig = await request("/api/ia-config"); }
   catch (error) { iaConfig = null; models = {modelos: [], error: error.message}; }
-  if (iaConfig) {
-    try { models = await request("/api/modelos"); }
-    catch (error) { models = {modelos: [], error: error.message}; }
-  }
+  if (iaConfig) await loadModelList();
   renderModels(force);
   if (current) render();
 }
@@ -459,10 +460,16 @@ function renderModels(force = false) {
   status.textContent = parts.filter(Boolean).join(" ");
 }
 async function saveIaConfig(changes) {
-  try { await request("/api/ia-config", changes); }
-  catch (error) { notice(error.message); }
-  await loadModels(true);
-  loadVersionConfig();  // su aviso depende del servidor de IA
+  const before = iaConfig;
+  try { iaConfig = await request("/api/ia-config", changes); }
+  catch (error) { notice(error.message); }  // iaConfig se queda como estaba y la pantalla vuelve a ello
+  // La lista de modelos y el aviso de la detección solo dependen del servidor y de su aceptación, no del modelo.
+  if (!before || before.url !== iaConfig.url || before.aceptado !== iaConfig.aceptado) {
+    await loadModelList();
+    loadVersionConfig();
+  }
+  renderModels(true);
+  if (current) render();
 }
 $("ia-url").addEventListener("change", () => saveIaConfig({url: $("ia-url").value}));
 $("ia-model").addEventListener("change", () => saveIaConfig({modelo: $("ia-model").value}));
