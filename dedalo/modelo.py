@@ -131,7 +131,7 @@ def _cloud(name: str) -> bool:
     return tag == "cloud" or tag.endswith("-cloud")
 
 
-def _destino(url: str, aceptado: str, sin_internet: bool) -> tuple[str, bool]:
+def check_destino(url: str, aceptado: str, sin_internet: bool) -> tuple[str, bool]:
     """La URL validada y si es externa; un servidor externo solo pasa si el operador aceptó ese servidor.
 
     Se llama justo antes de cada conexión, no solo al guardar el ajuste: aceptar otro servidor o cambiar
@@ -145,7 +145,7 @@ def _destino(url: str, aceptado: str, sin_internet: bool) -> tuple[str, bool]:
 
 
 def _cabeceras() -> dict:
-    """Las cabeceras de una petición: la clave, si hay, solo llega aquí tras pasar por _destino (https o loopback)."""
+    """Las cabeceras de una petición: la clave, si hay, solo llega aquí tras pasar por check_destino (https o loopback)."""
     cabeceras = {"Content-Type": "application/json"}
     clave = os.environ.get(CLAVE_IA_ENV, "").strip()
     if clave:
@@ -159,7 +159,7 @@ def list_models(url: str = IA_URL, timeout: int = 5, *, aceptado: str = "", sin_
     En un servidor de este equipo quedan fuera los de la nube de Ollama. No todos los servidores ofrecen la
     lista: quien llama puede seguir con un nombre escrito a mano. Si no se puede hablar con él, ValueError.
     """
-    base, externo = _destino(url, aceptado, sin_internet)
+    base, externo = check_destino(url, aceptado, sin_internet)
     try:
         entries = _pedir(base + "/models", None, timeout)["data"]
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as exc:
@@ -256,14 +256,14 @@ def generate(prompt: str, model: str, url: str = IA_URL, timeout: int = 120, sch
              aceptado: str = "", sin_internet: bool = False) -> str:
     """Pide al servidor de IA una respuesta entera (sin streaming) y devuelve su texto.
 
-    Un servidor externo solo se usa si `aceptado` es su host (_destino), comprobado aquí, justo antes de
+    Un servidor externo solo se usa si `aceptado` es su host (check_destino), comprobado aquí, justo antes de
     conectar. La respuesta se pide en JSON (con `schema`, el servidor la ajusta a ese esquema) y, en local,
     sin razonamiento en voz alta: con qwen3:8b son 3 s por pregunta en vez de 28. Un 400 o un 422 (el
     servidor no admite alguno de esos campos opcionales) se repite una vez con solo `model` y `messages`:
     el prompt ya pide JSON y cada análisis valida lo que recibe. Errores de red, HTTP o JSON -> ValueError,
     sin la clave ni el cuerpo de la respuesta.
     """
-    base, externo = _destino(url, aceptado, sin_internet)
+    base, externo = check_destino(url, aceptado, sin_internet)
     check_model(model, externo)
     minimo = {"model": model, "messages": [{"role": "user", "content": prompt}]}
     formato = {"type": "json_schema", "json_schema": {"name": "respuesta", "schema": schema}} if schema \

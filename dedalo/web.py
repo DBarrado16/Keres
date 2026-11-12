@@ -36,6 +36,11 @@ from . import (auditoria, catalogo, cli, credenciales, cve, db, descubrimiento, 
 
 VERSION_AVISO = ("Con la API de Claude, el HTML y las cabeceras de cada captura salen de tu equipo "
                  "hacia la nube de Anthropic. La clave va en la variable de entorno ANTHROPIC_API_KEY.")
+# Lo que sale hacia un servidor de IA que no está en este equipo: lo mismo que ve el modelo local (prioridad.py).
+IA_AVISO = ("Con un servidor de IA fuera de este equipo, lo que se analiza sale de él hacia {host}: IP, nombres, "
+            "puertos, producto y versión, CPE, vulnerabilidades y, de las webs capturadas, un trozo del HTML, "
+            "cabeceras y TLS. Solo sale lo que está en alcance. La clave va en la variable de entorno "
+            + modelo.CLAVE_IA_ENV + ".")
 
 STATIC = Path(__file__).parent / "static"
 STATIC_FILES = {
@@ -153,12 +158,12 @@ class _AlcanceVivo:
 
 
 class PortalStore:
-    def __init__(self, root, binary=None, chrome=None, nmap=None, model=modelo.DEFAULT_MODEL, ollama=modelo.OLLAMA,
+    def __init__(self, root, binary=None, chrome=None, nmap=None, model=modelo.DEFAULT_MODEL, ia_url=modelo.IA_URL,
                  dns_dominio="example.com", catalogo_ruta=catalogo.RUTA, sin_internet=None):
         self.root = Path(root).resolve()
-        # Interruptor de las salidas a internet del cruce de vulnerabilidades (NVD, CISA KEV, Exploit-DB, GitHub):
-        # el cruce lo consulta antes de cada una. No cubre la autodescarga de gowitness ni el motor Claude de la
-        # detección de versión. Orden: argumento (--sin-internet), DEDALO_SIN_INTERNET, False. Quien pone la variable
+        # Interruptor de las salidas a internet del cruce de vulnerabilidades (NVD, CISA KEV, Exploit-DB, GitHub)
+        # y de los servidores de IA que no están en este equipo (también Claude): cada uno lo consulta antes de
+        # conectar. No cubre la autodescarga de gowitness. Orden: argumento (--sin-internet), DEDALO_SIN_INTERNET, False. Quien pone la variable
         # no quiere salidas: solo la apagan el vacío, 0, no, false y off; cualquier otro valor la enciende.
         self.sin_internet = bool(sin_internet) if sin_internet is not None else \
             os.environ.get("DEDALO_SIN_INTERNET", "").strip().lower() not in ("", "0", "no", "false", "off")
@@ -170,7 +175,9 @@ class PortalStore:
         self.binary_option, self.chrome_option = binary, chrome
         # Ruta a Nmap para el escaneo desde el portal (--nmap); None lo busca solo.
         self.nmap_option = nmap
-        self.model_option, self.model_host = model, ollama
+        # Servidor y modelo con los que arranca el portal (--ia-url, --modelo); lo que el operador guarda en el
+        # portal (ia_config) manda sobre ellos.
+        self.model_option, self.url_option = model, ia_url
         self.lock = threading.RLock()
         self.imports = threading.Lock()
         self.pending = queue.Queue()
@@ -969,21 +976,88 @@ class PortalStore:
             self.pending.put(("captura", (job_id, binary, chrome)))
         return self.detail(job_id)
 
-    def models(self):
-        """Modelos descargados en el Ollama de este equipo y el que se propone; si Ollama no responde, por qué."""
+    def _ia_guardado(self) -> tuple[str, str, str]:
+        """El ajuste de IA que vale ahora: (URL, modelo, host aceptado). Lo guardado manda sobre --ia-url y --modelo."""
+        with closing(self.database()) as con:
+            return (auditoria.get_config(con, "ia_url", "") or self.url_option,
+                    auditoria.get_config(con, "ia_modelo", "") or self.model_option,
+                    auditoria.get_config(con, "ia_acepta", "") or "")
+
+    def ia_config(self) -> dict:
+        """El servidor y el modelo de IA del portal, si es externo y si el operador lo ha aceptado; sin la clave."""
+        url, model, acepta = self._ia_guardado()
+        error = ""
         try:
-            found, error = modelo.list_models(self.model_host), ""
+            base, externo = modelo.check_url(url, self.sin_internet)
+        except ValueError as exc:  # por ejemplo, un servidor externo guardado y el portal arrancado con --sin-internet
+            error = str(exc)
+            try:
+                base, externo = modelo.check_url(url)
+            except ValueError:
+                base, externo = url, True
+        host = modelo.host_de(base) if base else ""
+        return {"url": base, "modelo": model, "host": host, "externo": externo, "aceptado": externo and acepta == host,
+                "clave_definida": bool(os.environ.get(modelo.CLAVE_IA_ENV, "").strip()),
+                "sin_internet": self.sin_internet, "error": error, "aviso": IA_AVISO.format(host=host) if externo else ""}
+
+    def set_ia_config(self, payload) -> dict:
+        """Guarda el servidor y el modelo de IA y, si es externo, la aceptación de ese servidor.
+
+        Cambiar de servidor anula la aceptación: hay que dar el sí otra vez al nuevo. Un servidor externo no se
+        guarda con --sin-internet.
+        """
+        if not isinstance(payload, dict):
+            raise ValueError("Se esperaba un objeto")
+        url, model, acepta = self._ia_guardado()
+        base, externo = modelo.check_url(payload["url"] if "url" in payload else url, self.sin_internet)
+        model = modelo.check_model(payload["modelo"] if "modelo" in payload else model, externo)
+        host = modelo.host_de(base)
+        if acepta != host:
+            acepta = ""
+        if externo and payload.get("acepta") is True:
+            acepta = host
+        elif payload.get("acepta") is False:
+            acepta = ""
+        with closing(self.database()) as con:
+            auditoria.set_config(con, "ia_url", base)
+            auditoria.set_config(con, "ia_modelo", model)
+            auditoria.set_config(con, "ia_acepta", acepta)
+        return self.ia_config()
+
+    def _ia_listo(self) -> tuple[str, str, bool]:
+        """(URL, modelo, externo) del ajuste si se puede preguntar ya; si no, ValueError que dice qué falta."""
+        url, model, acepta = self._ia_guardado()
+        base, externo = modelo.check_destino(url, acepta, self.sin_internet)
+        return base, modelo.check_model(model, externo), externo
+
+    def _preguntar(self, prompt, schema, model):
+        """Una pregunta al servidor de IA del ajuste. Se relee el ajuste en cada una: cambiar de servidor o
+        quitar la aceptación a mitad de un análisis corta el envío de la pregunta siguiente."""
+        url, _, acepta = self._ia_guardado()
+        return modelo.generate(prompt, model, url, schema=schema, aceptado=acepta, sin_internet=self.sin_internet)
+
+    def _generator(self, engine, model, schema):
+        """El generate(prompt) -> texto del motor elegido: el servidor de IA del ajuste o la API de Claude."""
+        if engine == "claude":
+            return lambda prompt: modelo.generate_claude(prompt, model, schema=schema, sin_internet=self.sin_internet)
+        return lambda prompt: self._preguntar(prompt, schema, model)
+
+    def models(self):
+        """Modelos que ofrece el servidor de IA del ajuste; si no responde o no está aceptado, por qué."""
+        url, _, acepta = self._ia_guardado()
+        try:
+            found, error = modelo.list_models(url, aceptado=acepta, sin_internet=self.sin_internet), ""
         except ValueError as exc:
             found, error = [], str(exc)
-        return {"modelos": found, "predeterminado": self.model_option, "error": error}
+        return {"modelos": found, "error": error}
 
     def analyze(self, job_id, payload=None):
         """Encola el análisis con IA de los hosts en alcance de una ejecución; solo lee la base.
 
-        El modelo puede llegar elegido desde el portal; si no, el de --modelo o DEDALO_MODELO.
+        Usa el servidor y el modelo del ajuste de IA del portal (ia_config); si no se puede preguntar
+        (servidor externo sin aceptar, por ejemplo), falla antes de encolar.
         """
-        model = payload.get("modelo", self.model_option) if isinstance(payload, dict) else self.model_option
-        modelo.check_model(model)
+        base, model, externo = self._ia_listo()
         with self.lock:
             meta = self._meta(job_id)
             if self.closing or meta["estado"] in ACTIVE:
@@ -992,7 +1066,7 @@ class PortalStore:
                 status = auditoria.analysis_status(con, job_id)
                 if status and status["estado"] in ACTIVE:
                     raise Conflict("Ya hay un análisis de esta ejecución en marcha.")
-                analysis_id = auditoria.start_analysis(con, job_id, {"modelo": model, "servidor": self.model_host})
+                analysis_id = auditoria.start_analysis(con, job_id, {"modelo": model, "servidor": base, "externo": externo})
             self.pending.put(("analisis", (job_id, analysis_id, model)))
         return self.detail(job_id)
 
@@ -1030,7 +1104,7 @@ class PortalStore:
             webs = auditoria.web_por_servicio(con, job_id)  # lo que vio la captura (cabeceras, HTML…), si se hizo
 
         def generate(prompt):
-            return modelo.generate(prompt, model, self.model_host, schema=prioridad.ESQUEMA)
+            return self._preguntar(prompt, prioridad.ESQUEMA, model)
 
         def stopping():
             # Antes de cada host: se cierra el portal, el usuario pidió parar (stop_analysis)
@@ -1075,29 +1149,36 @@ class PortalStore:
                 auditoria.set_state(con, analysis_id, state, error)
 
     def version_config(self) -> dict:
-        """El ajuste de la detección de versión: si está activa, con qué motor y modelo (y el aviso si es Claude)."""
+        """El ajuste de la detección de versión: si está activa y con qué motor, `openai` (el servidor de IA del
+        ajuste, con su modelo) o `claude`, y el aviso si los datos salen del equipo."""
         with closing(self.database()) as con:
             enabled = auditoria.get_config(con, "version_enabled", "0") == "1"
-            engine = auditoria.get_config(con, "version_engine", "ollama")
+            engine = auditoria.get_config(con, "version_engine", "openai")
             model = auditoria.get_config(con, "version_model", "")
-        if not model:
-            model = modelo.CLAUDE_DEFAULT if engine == "claude" else self.model_option
-        cfg = {"enabled": enabled, "engine": engine, "model": model}
+        if engine != "claude":
+            engine = "openai"  # «ollama» era el nombre del motor local antes de que fuera el compatible con OpenAI
+        cfg = {"enabled": enabled, "engine": engine}
         if engine == "claude":
-            cfg["aviso"] = VERSION_AVISO
+            cfg.update(model=model or modelo.CLAUDE_DEFAULT, aviso=VERSION_AVISO)
+        else:
+            ia = self.ia_config()
+            cfg.update(model=ia["modelo"], aviso=ia["aviso"])
         return cfg
 
     def set_version_config(self, payload) -> dict:
         """Guarda el ajuste de la detección. Apagada de serie; la activa el operador a conciencia."""
         if not isinstance(payload, dict):
             raise ValueError("Se esperaba un objeto")
-        engine = payload.get("engine", "ollama")
-        if engine not in ("ollama", "claude"):
+        engine = payload.get("engine", "openai")
+        if engine == "ollama":
+            engine = "openai"
+        if engine not in ("openai", "claude"):
             raise ValueError(f"Motor de IA no válido: {engine!r}")
         with closing(self.database()) as con:
             auditoria.set_config(con, "version_enabled", "1" if payload.get("enabled") else "0")
             auditoria.set_config(con, "version_engine", engine)
-            auditoria.set_config(con, "version_model", str(payload.get("model", "") or ""))
+            # El modelo del motor `openai` es el del ajuste de IA; solo el de Claude se guarda aquí.
+            auditoria.set_config(con, "version_model", str(payload.get("model", "") or "") if engine == "claude" else "")
         return self.version_config()
 
     def _maybe_queue_version(self, job_id):
@@ -1109,7 +1190,11 @@ class PortalStore:
             capture_id = auditoria.capture_of(con, job_id)
             if not capture_id or not auditoria.captured_services(con, capture_id):
                 return
-            version_id = auditoria.start_version(con, job_id, {"engine": cfg["engine"], "model": cfg["model"]})
+            ia = self.ia_config()
+            version_id = auditoria.start_version(con, job_id, {
+                "engine": cfg["engine"], "model": cfg["model"],
+                "servidor": ia["url"] if cfg["engine"] == "openai" else modelo.CLAUDE_URL,
+                "externo": ia["externo"] if cfg["engine"] == "openai" else True})
         self.pending.put(("version", (job_id, version_id, cfg["engine"], cfg["model"])))
 
     def _run_version(self, job_id, version_id, engine, model):
@@ -1171,7 +1256,7 @@ class PortalStore:
         vivo = _AlcanceVivo(self, audit_id)
         items = [self._with_favicon(vivo, item, catalogo_favicones) for item in items]
 
-        generate = modelo.generador(engine, model, self.model_host, schema=fingerprint.ESQUEMA)
+        generate = self._generator(engine, model, fingerprint.ESQUEMA)
 
         def stopping():
             if self.closing:
@@ -2247,6 +2332,9 @@ class PortalHandler(BaseHTTPRequestHandler):
                 if path == "/api/version-config":
                     self.json(store.set_version_config(payload))
                     return
+                if path == "/api/ia-config":
+                    self.json(store.set_ia_config(payload))
+                    return
                 if len(parts) == 3 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2]):
                     self.json(store.update_audit(parts[2], payload))
                     return
@@ -2326,6 +2414,9 @@ class PortalHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/version-config":
                 self.json(store.version_config())
+                return
+            if path == "/api/ia-config":
+                self.json(store.ia_config())
                 return
             if path == "/api/redes":
                 self.json(store.networks())
@@ -2441,7 +2532,7 @@ def serve_portal(args):
         _, message = modelo.ensure_running(args.ollama)
         if message:
             print(message, flush=True)
-    store = PortalStore(args.datos, args.gowitness, args.chrome, nmap=args.nmap, model=args.modelo, ollama=args.ollama,
+    store = PortalStore(args.datos, args.gowitness, args.chrome, nmap=args.nmap, model=args.modelo, ia_url=args.ollama.rstrip("/") + "/v1",
                         dns_dominio=args.dns_dominio, catalogo_ruta=args.catalogo or catalogo.RUTA,
                         sin_internet=True if args.sin_internet else None)  # None: decide DEDALO_SIN_INTERNET
     try:
