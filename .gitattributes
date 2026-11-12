@@ -1,0 +1,3 @@
+# Los scripts de shell deben llevar LF aunque el checkout sea CRLF en Windows:
+# con CRLF, bash en WSL falla con «\r: orden no encontrada».
+*.sh text eol=lf
