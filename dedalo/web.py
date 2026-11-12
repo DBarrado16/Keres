@@ -42,6 +42,27 @@ IA_AVISO = ("Con un servidor de IA fuera de este equipo, lo que se analiza sale 
             "cabeceras y TLS. Solo sale lo que está en alcance. La clave va en la variable de entorno "
             + modelo.CLAVE_IA_ENV + ".")
 
+
+def sin_internet_activo(pedido=None) -> bool:
+    """Si las salidas a internet están apagadas: lo pedido (--sin-internet) y, si no se pidió nada, DEDALO_SIN_INTERNET.
+
+    Quien pone la variable no quiere salidas: solo la apagan el vacío, 0, no, false y off; cualquier otro valor la enciende.
+    """
+    if pedido is not None:
+        return bool(pedido)
+    return os.environ.get("DEDALO_SIN_INTERNET", "").strip().lower() not in ("", "0", "no", "false", "off")
+
+
+def ollama_de(ia_url: str) -> str | None:
+    """La base de un Ollama de este equipo si la URL es la suya (su puerto, 11434, y /v1); si no, None.
+
+    Es lo único que --arrancar-ollama sabe arrancar: un llama-server en otro puerto o un servidor externo no.
+    """
+    parts = urlsplit(ia_url)
+    if targets.is_local_host(parts.hostname or "") and parts.port == 11434 and parts.path == "/v1":
+        return ia_url[:-len("/v1")]
+    return None
+
 STATIC = Path(__file__).parent / "static"
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -165,8 +186,7 @@ class PortalStore:
         # y de los servidores de IA que no están en este equipo (también Claude): cada uno lo consulta antes de
         # conectar. No cubre la autodescarga de gowitness. Orden: argumento (--sin-internet), DEDALO_SIN_INTERNET, False. Quien pone la variable
         # no quiere salidas: solo la apagan el vacío, 0, no, false y off; cualquier otro valor la enciende.
-        self.sin_internet = bool(sin_internet) if sin_internet is not None else \
-            os.environ.get("DEDALO_SIN_INTERNET", "").strip().lower() not in ("", "0", "no", "false", "off")
+        self.sin_internet = sin_internet_activo(sin_internet)
         self.dns_dominio = dns_dominio
         # Fichero del catálogo de credenciales (compartido por el repo); configurable para apuntar
         # al del equipo. Se vuelca a la base al arrancar y cada vez que se amplía desde el portal.
@@ -2527,12 +2547,17 @@ def serve_portal(args):
         print(BANNER, flush=True)
     report.comprobar_longitud(Path(args.datos), report.HOLGURA_DATOS)
     ensure_gowitness(args.gowitness)
-    if args.arrancar_ollama:
+    # --ollama HOST es un atajo de --ia-url HOST/v1 y manda sobre él. Con --sin-internet (o DEDALO_SIN_INTERNET)
+    # un servidor de IA de fuera de este equipo no se admite ni como valor inicial.
+    ia_url, _ = modelo.check_url(args.ollama.rstrip("/") + "/v1" if args.ollama else args.ia_url,
+                                 sin_internet_activo(True if args.sin_internet else None))
+    ollama = args.ollama or ollama_de(ia_url)
+    if args.arrancar_ollama and ollama:
         # Antes que el portal: así su primera consulta de modelos ya encuentra a Ollama.
-        _, message = modelo.ensure_running(args.ollama)
+        _, message = modelo.ensure_running(ollama)
         if message:
             print(message, flush=True)
-    store = PortalStore(args.datos, args.gowitness, args.chrome, nmap=args.nmap, model=args.modelo, ia_url=args.ollama.rstrip("/") + "/v1",
+    store = PortalStore(args.datos, args.gowitness, args.chrome, nmap=args.nmap, model=args.modelo, ia_url=ia_url,
                         dns_dominio=args.dns_dominio, catalogo_ruta=args.catalogo or catalogo.RUTA,
                         sin_internet=True if args.sin_internet else None)  # None: decide DEDALO_SIN_INTERNET
     try:

@@ -2380,7 +2380,7 @@ class PortTests(unittest.TestCase):
             try:
                 args = argparse.Namespace(datos=second_data, gowitness="indicado", chrome=None, nmap=None,
                                           puerto=server.server_address[1], abrir=False,
-                                          modelo=web.modelo.DEFAULT_MODEL, ollama=web.modelo.OLLAMA, arrancar_ollama=False,
+                                          modelo=web.modelo.DEFAULT_MODEL, ollama=None, ia_url=web.modelo.IA_URL, arrancar_ollama=False,
                                           dns_dominio="example.com", catalogo=None, sin_internet=False)
                 with self.assertRaisesRegex(ValueError, "ya está en uso"):
                     web.serve_portal(args)
@@ -2441,6 +2441,57 @@ class ModelOptionTests(unittest.TestCase):
                 web.serve_portal(args)
         self.assertEqual((store.call_args.kwargs["model"], store.call_args.kwargs["ia_url"]),
                          ("qwen2.5:7b", "http://127.0.0.1:9999/v1"))
+
+    def test_the_ai_server_option_and_the_ollama_alias(self):
+        parse = cli.build_parser().parse_args
+        self.assertEqual((parse(["web"]).ia_url, parse(["web"]).ollama), (web.modelo.IA_URL, None))
+        self.assertEqual(parse(["web", "--ia-url", "https://openrouter.ai/api/v1"]).ia_url, "https://openrouter.ai/api/v1")
+        for flags in (["--ia-url", "https://usuario:clave@example.com/v1"], ["--ia-url", "http://10.0.0.5:8080/v1"]):
+            with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse(["web", *flags])
+
+    def test_the_url_reaches_the_portal_and_the_ollama_alias_wins(self):
+        class Stop(Exception):
+            pass
+
+        for flags, expected in ((["--ia-url", "http://127.0.0.1:8080/v1"], "http://127.0.0.1:8080/v1"),
+                                (["--ollama", "http://127.0.0.1:9999"], "http://127.0.0.1:9999/v1"),
+                                (["--ia-url", "http://127.0.0.1:8080/v1", "--ollama", "http://127.0.0.1:9999"],
+                                 "http://127.0.0.1:9999/v1")):
+            args = cli.build_parser().parse_args(["web", "--datos", "datos", *flags])
+            with self.subTest(flags=flags), patch("dedalo.web.ensure_gowitness"), \
+                    patch("dedalo.web.PortalStore", side_effect=Stop) as store:
+                with self.assertRaises(Stop):
+                    web.serve_portal(args)
+            self.assertEqual(store.call_args.kwargs["ia_url"], expected)
+
+    def test_an_external_ai_server_is_refused_at_startup_with_sin_internet(self):
+        for flags, env in ((["--sin-internet"], {}), ([], {"DEDALO_SIN_INTERNET": "1"})):
+            args = cli.build_parser().parse_args(["web", "--datos", "datos", "--ia-url", "https://openrouter.ai/api/v1", *flags])
+            with self.subTest(flags=flags, env=env), patch.dict(os.environ, env), patch("dedalo.web.ensure_gowitness"), \
+                    patch("dedalo.web.PortalStore") as store:
+                with self.assertRaisesRegex(ValueError, "sin-internet"):
+                    web.serve_portal(args)
+            store.assert_not_called()
+
+    def test_ollama_is_only_started_when_the_url_is_ollamas(self):
+        class Stop(Exception):
+            pass
+
+        for flags, expected in ((["--arrancar-ollama"], "http://127.0.0.1:11434"),
+                                (["--arrancar-ollama", "--ollama", "http://127.0.0.1:11500"], "http://127.0.0.1:11500"),
+                                (["--arrancar-ollama", "--ia-url", "http://127.0.0.1:8080/v1"], None),  # un llama-server
+                                (["--arrancar-ollama", "--ia-url", "https://openrouter.ai/api/v1"], None)):
+            args = cli.build_parser().parse_args(["web", "--datos", "datos", *flags])
+            with self.subTest(flags=flags), patch("dedalo.web.ensure_gowitness"), \
+                    patch("dedalo.web.PortalStore", side_effect=Stop), redirect_stdout(io.StringIO()), \
+                    patch("dedalo.web.modelo.ensure_running", return_value=(False, "")) as ensure:
+                with self.assertRaises(Stop):
+                    web.serve_portal(args)
+            if expected:
+                ensure.assert_called_once_with(expected)
+            else:
+                ensure.assert_not_called()
 
 
 class SinInternetTests(unittest.TestCase):
