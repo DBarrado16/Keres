@@ -6,22 +6,22 @@ Herramienta local para revisar capturas web obtenidas a partir de Nmap. La unida
 
 El historial permanece en una columna lateral en escritorio y una fila desplazable en móvil. El encabezado identifica la ejecución. Los recuentos son una franja compacta, seguidos por las acciones, las vistas y los filtros. Cada subred abre un grupo de capturas. IP y protocolo aparecen encima de la imagen; título, URL y estado HTTP debajo. Una imagen sin título no se presenta como pendiente.
 
-## Paleta de SilentForce
+## Paleta Pizarra
 
-Paleta pedida expresamente por el usuario, extraída de https://silentforce.io/style.css el 25/09/2026. No se copia su estructura de página comercial. Los estados conservan un texto descriptivo además del color.
+Grises azulados fríos y el verde del logo, `#6FB8A0`. Se eligió entre tres propuestas (Salvia, Pizarra y Bosque) el 2026-11-12; sustituye a la paleta negro/rojo de la etapa Dédalo. Los estados conservan un texto descriptivo además del color.
 
 | Rol | Claro | Oscuro |
 | --- | --- | --- |
-| Fondo | #f0f0f0 | #0a0a0a |
-| Superficie | #ffffff | #141414 |
-| Agrupación | #e5e5e5 | #1a1a1a |
-| Texto | #141414 | #f0f0f0 |
-| Texto secundario | #555555 | #b0b0b0 |
-| Acción de marca | #b22d37 | #e63946 |
-| Enlace | #b22d37 | #ff4d5a |
-| Selección | #f8e3e5 | #35191c |
+| Fondo | #edf0f4 | #0d1319 |
+| Superficie | #ffffff | #151c24 |
+| Agrupación | #e0e5eb | #1b242d |
+| Texto | #17202b | #e8eef3 |
+| Texto secundario | #505e6d | #a3b0bd |
+| Acción de marca | #217a6c | #6fb8a0 |
+| Enlace | #1b6a5f | #86cdb6 |
+| Selección | #d5ebe6 | #17332e |
 
-El rojo claro de la marca sirve como enlace en oscuro para mantener el contraste. Los botones oscuros usan texto casi negro sobre rojo; los claros, blanco sobre rojo oscuro. Éxito, atención y error tienen tokens independientes, reservados para estados reales. El contraste se verifica con `python design/check-contrast.py`: 4.5:1 para texto normal y 3:1 para iconos y foco.
+En oscuro la acción es el verde exacto del logo; en claro `#6FB8A0` solo llega a 2,32:1 sobre blanco, así que acción y enlace usan un verde más profundo y el logo conserva el original. Los botones oscuros usan texto casi negro sobre verde; los claros, blanco sobre verde profundo. Éxito es un verde oliva en claro y amarillento en oscuro, distinto del de marca; atención y error conservan ámbar y rojo. Todos son tokens independientes, reservados para estados reales. El contraste se verifica con `python design/check-contrast.py`: 4.5:1 para texto normal y 3:1 para iconos y foco.
 
 ## Tipografía
 

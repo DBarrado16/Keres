@@ -1,4 +1,4 @@
-<p align="center"><img src="design/logo.webp" alt="Logo de Keres: un laberinto en rombo entre dos alas rojas" width="200"></p>
+<p align="center"><img src="design/logo.webp" alt="Logo de Keres: dos alas verdes enfrentadas" width="200"></p>
 
 # Keres
 
@@ -10,7 +10,7 @@ El selector de la esquina superior derecha alterna entre modo claro y oscuro. Re
 
 Keres nace de Dédalo 1.0 como proyecto independiente. Si ya usabas Dédalo, al arrancar Keres en la misma carpeta de datos copia `dedalo.sqlite3` a `keres.sqlite3` (el original queda como copia de seguridad) y el navegador recupera el tema y la auditoría elegidos. Las variables `DEDALO_*` ya no se leen: ponlas como `KERES_*`; el arranque te avisa si encuentra alguna. Los planes y diseños de `docs/superpowers/` son anteriores a la separación y conservan el nombre antiguo.
 
-La interfaz utiliza la paleta de SilentForce: negro, gris y rojo, con adaptación al modo claro. El diseño prioriza las capturas, con IP y puerto encima de cada imagen y agrupación por subred. Las decisiones visuales y la aplicación de `avoid-ai-design` están documentadas en `DESIGN.md` y `design/AUDIT.md`.
+La interfaz utiliza la paleta Pizarra: grises azulados y el verde del logo, en modo claro y oscuro. El diseño prioriza las capturas, con IP y puerto encima de cada imagen y agrupación por subred. Las decisiones visuales y la aplicación de `avoid-ai-design` están documentadas en `DESIGN.md` y `design/AUDIT.md`.
 
 Acepta XML (`-oX`), grepable (`-oG`) y salida normal (`-oN`), detectados por el contenido. Al importar no ejecuta nmap ni expande los CIDR a nuevas IP: los rangos sirven para clasificar las IP de los ficheros. Lanzar Nmap es opcional y solo se hace desde el portal, a petición (ver «Escaneo con Nmap»). El navegador sí sigue redirecciones y carga los recursos de cada página.
 

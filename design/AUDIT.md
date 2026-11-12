@@ -34,6 +34,10 @@ La primera propuesta cromática utilizaba gris y azul. El usuario pidió la pale
 - Las 30 pruebas Python pasan y el JS pasa la comprobación sintáctica.
 - Scanner final sin hallazgos, con dos excepciones explícitas: K7 (foco externo comprobado) y SD2 (paleta solicitada por el usuario). No se usa el scanner como sustituto de la revisión visual.
 
+## Keres: paleta Pizarra (2026-11-12)
+
+Al separarse Keres de Dédalo se sustituyó la paleta negro/rojo por Pizarra, elegida entre tres propuestas (Salvia, Pizarra, Bosque) con el verde del logo (`#6FB8A0`). Solo cambian los tokens de color y el tamaño de la marca; la estructura no se toca. Contraste verificado en 60 pares por tema con `design/check-contrast.py`. La excepción SD2 del CSS desaparece: ya no hay paleta externa impuesta. Lo anterior de este registro describe la etapa Dédalo.
+
 ## Juicio final
 
 Los cambios sirven a una tarea concreta: comparar servicios por subred. La tipografía, el orden y el espacio favorecen las IP y las imágenes. Claro, oscuro, tabla y diálogos comparten tokens; el negro/rojo responde a una referencia expresa del usuario. La silueta deja de depender de tarjetas de indicadores y pasa a depender de grupos de servicios reales.
