@@ -30,6 +30,7 @@ import webbrowser
 from xml.etree.ElementTree import ParseError
 import zipfile
 
+from . import __version__
 from . import (auditoria, catalogo, cli, credenciales, cve, db, descubrimiento, escaneo, exploits, favicones,
                fingerprint, gowitness, inventory, modelo, parser, prioridad, probador, redes, report, targets,
                vulnerabilidades)
@@ -2413,7 +2414,8 @@ class PortalHandler(BaseHTTPRequestHandler):
                 self.send_bytes(200, (STATIC / filename).read_bytes(), content_type)
                 return
             if path == "/api/bootstrap":
-                self.json({"token": store.token, "engine": store.engine(), "migration_failures": store.migration_failures})
+                self.json({"token": store.token, "engine": store.engine(), "migration_failures": store.migration_failures,
+                           "version": __version__})
                 return
             if path == "/api/jobs":
                 self.json(store.list())
@@ -2518,11 +2520,11 @@ def ensure_gowitness(explicit):
 EXPLORADOR_WSL = Path("/mnt/c/Windows/explorer.exe")
 
 BANNER = r"""
-    ____           __      __
-   / __ \___  ____/ /___ _/ /___
-  / / / / _ \/ __  / __ `/ / __ \
- / /_/ /  __/ /_/ / /_/ / / /_/ /
-/_____/\___/\__,_/\__,_/_/\____/
+    __ __
+   / //_/__  ________  _____
+  / ,< / _ \/ ___/ _ \/ ___/
+ / /| /  __/ /  /  __(__  )
+/_/ |_\___/_/   \___/____/
 """
 
 
