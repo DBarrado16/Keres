@@ -1,23 +1,23 @@
 /* Keres: la jerarquía sigue ejecución > subred > IP > captura. */
-/* avoid-ai-design-ignore-file: SD2 -- User explicitly requested SilentForce's black/red palette (https://silentforce.io/style.css). */
+/* Paleta Pizarra: grises azulados y el verde del logo (#6FB8A0); contraste por tema en design/contrast.json. */
 @font-face { font-family: "Keres Display"; src: local("Bahnschrift"); font-display: swap; }
 :root {
   color-scheme: light;
   --font-ui: Tahoma, Verdana, sans-serif;
   --font-heading: "Keres Display", Tahoma, sans-serif;
   --font-data: Consolas, "Liberation Mono", monospace;
-  --ground: #f0f0f0;
+  --ground: #edf0f4;
   --surface: #ffffff;
-  --inset: #e5e5e5;
-  --ink: #141414;
-  --muted: #555555;
-  --line: #c6c6c6;
-  --action: #b22d37;
-  --link: #b22d37;
-  --action-hover: #8b1a24;
+  --inset: #e0e5eb;
+  --ink: #17202b;
+  --muted: #505e6d;
+  --line: #c3cbd5;
+  --action: #217a6c;
+  --link: #1b6a5f;
+  --action-hover: #155a50;
   --action-ink: #ffffff;
-  --selection: #f8e3e5;
-  --good: #236748;
+  --selection: #d5ebe6;
+  --good: #3d6b1f;
   --warning: #835514;
   --bad: #a23833;
   --overlay: #0a0a0ab3;
@@ -28,18 +28,18 @@
 /* Separate palette: contrast is verified per theme in design/contrast.json. */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --ground: #0a0a0a;
-  --surface: #141414;
-  --inset: #1a1a1a;
-  --ink: #f0f0f0;
-  --muted: #b0b0b0;
-  --line: #444444;
-  --action: #e63946;
-  --link: #ff4d5a;
-  --action-hover: #ff4d5a;
-  --action-ink: #0a0a0a;
-  --selection: #35191c;
-  --good: #92d3ac;
+  --ground: #0d1319;
+  --surface: #151c24;
+  --inset: #1b242d;
+  --ink: #e8eef3;
+  --muted: #a3b0bd;
+  --line: #38444f;
+  --action: #6fb8a0;
+  --link: #86cdb6;
+  --action-hover: #86cdb6;
+  --action-ink: #08120f;
+  --selection: #17332e;
+  --good: #b4d98a;
   --warning: #e4bd7b;
   --bad: #ffb5ac;
   --overlay: #000000c4;
@@ -64,7 +64,7 @@ h1 { font-size: 30px; margin-bottom: 8px; overflow-wrap: anywhere; }
 h2 { font-size: 26px; margin-bottom: 12px; }
 .sidebar { position: fixed; inset: 0 auto 0 0; width: 260px; padding: 27px 18px 20px; background: var(--surface); border-right: 1px solid var(--line); display: flex; flex-direction: column; z-index: 5; }
 .brand { display: flex; align-items: center; gap: 10px; margin: 0 8px 28px; font-family: var(--font-heading); font-size: 23px; font-weight: 600; line-height: 1.15; }
-.brand-mark { width: 48px; height: 48px; flex-shrink: 0; }
+.brand-mark { width: 84px; height: auto; flex-shrink: 0; }
 .brand small { display: block; font: 12px/1.5 var(--font-ui); color: var(--muted); margin-top: 3px; }
 .primary, .secondary, .theme-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px; padding: 8px 14px; font-size: 13px; font-weight: 600; border: 1px solid transparent; border-radius: 4px; white-space: nowrap; }
 .primary { color: var(--action-ink); background: var(--action); }
