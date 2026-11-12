@@ -2970,6 +2970,14 @@ class RutasEscaneoTests(unittest.TestCase):
         with response:
             return response.status, json.loads(response.read())
 
+    def test_el_icono_de_la_pestana_es_cuadrado(self):
+        import struct
+        with self.opener.open(self.url + "/favicon.png", timeout=5) as respuesta:
+            datos = respuesta.read()
+        self.assertEqual(respuesta.status, 200)
+        ancho, alto = struct.unpack(">II", datos[16:24])  # cabecera IHDR del PNG
+        self.assertEqual(ancho, alto)
+
     def test_bootstrap_trae_la_version_para_el_panel(self):
         import keres
         estado, cuerpo = self.request("/api/bootstrap")
