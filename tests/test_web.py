@@ -2970,6 +2970,12 @@ class RutasEscaneoTests(unittest.TestCase):
         with response:
             return response.status, json.loads(response.read())
 
+    def test_bootstrap_trae_la_version_para_el_panel(self):
+        import keres
+        estado, cuerpo = self.request("/api/bootstrap")
+        self.assertEqual(estado, 200)
+        self.assertEqual(cuerpo["version"], keres.__version__)
+
     def test_escanear_llama_a_scan_con_la_carga(self):
         carga = {"rangos": ["10.0.0.0/24"], "presets": ["rapido"], "capturar": False}
         with patch.object(PortalStore, "scan", autospec=True, return_value={"id": "abc"}) as scan:

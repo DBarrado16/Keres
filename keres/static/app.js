@@ -1034,6 +1034,7 @@ async function boot() {
   try {
     const bootstrap = await request("/api/bootstrap");
     token=bootstrap.token; engine=bootstrap.engine;
+    if (bootstrap.version) $("app-version").textContent = " · v" + bootstrap.version.split(".").slice(0, 2).join(".");
     $("engine-status").textContent = engine.ready ? "Motor preparado" : "Motor no disponible";
     $("engine-dot").classList.toggle("error", !engine.ready);
     if (!engine.ready) notice(engine.error);
