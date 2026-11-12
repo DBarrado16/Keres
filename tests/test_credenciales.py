@@ -1,6 +1,6 @@
 import unittest
 
-from dedalo import credenciales
+from keres import credenciales
 
 
 def servicio(puerto, nombre, producto="", version="", tunel="", titulo=""):

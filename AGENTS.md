@@ -1,19 +1,19 @@
-# Dédalo · guía para agentes
+# Keres · guía para agentes
 
-Portal local que importa resultados de Nmap a un inventario por auditoría y hace capturas web con gowitness, solo de lo que está en **alcance**. Python ≥ 3.12; paquete y comando `dedalo` (`python -m dedalo`).
+Portal local que importa resultados de Nmap a un inventario por auditoría y hace capturas web con gowitness, solo de lo que está en **alcance**. Python ≥ 3.12; paquete y comando `keres` (`python -m keres`). Keres nace de Dédalo 1.0 (separado el 2026-11-12); Dédalo sigue aparte y no se toca.
 
 ## Antes de tocar
 - **Red o alcance** (capturas, DNS, cualquier conexión): `docs/CONTRATOS.md` §0.3.
-- **Base de datos** (`dedalo/db.py`, `dedalo/auditoria.py`, lo que se guarda): `docs/MODELO_DATOS.md`.
-- **Interfaz** (`dedalo/static/`): `DESIGN.md`.
+- **Base de datos** (`keres/db.py`, `keres/auditoria.py`, lo que se guarda): `docs/MODELO_DATOS.md`.
+- **Interfaz** (`keres/static/`): `DESIGN.md`.
 - **Comandos y límites conocidos** (motor del navegador, Windows, Kali, VPN): `README.md`.
 
 ## Reglas del proyecto
 - **Alcance.** Solo se conecta con IP en alcance, comprobado justo antes de conectar, no solo al planificar. Importar guarda todo, marcado con su situación; la exclusión siempre gana. El código nuevo que conecte pasa por esa comprobación y llega con un test que lo demuestra.
-- **Librería estándar.** Sin paquetes de pip: lo que en otro proyecto sería una dependencia se escribe a mano (por ejemplo, la consulta DNS de `dedalo/descubrimiento.py`).
-- **Migraciones.** Un cambio de esquema es una migración nueva y numerada en `dedalo/db.py`. Las ya publicadas quedan como están: las bases de los usuarios ya las aplicaron.
-- **Portal local de un usuario.** Escucha en `127.0.0.1` y verifica `Origin` y la cabecera `X-Dedalo-Token`; sin cuentas ni publicación en red.
-- **gowitness verificado.** Binario externo lanzado sin shell, con `VERSION` y las huellas SHA-256 de `RELEASES` fijadas en `dedalo/gowitness.py`. Cambiar de versión es actualizar ambas y repetir `python -m tests.integration_local`.
+- **Librería estándar.** Sin paquetes de pip: lo que en otro proyecto sería una dependencia se escribe a mano (por ejemplo, la consulta DNS de `keres/descubrimiento.py`).
+- **Migraciones.** Un cambio de esquema es una migración nueva y numerada en `keres/db.py`. Las ya publicadas quedan como están: las bases de los usuarios ya las aplicaron.
+- **Portal local de un usuario.** Escucha en `127.0.0.1` y verifica `Origin` y la cabecera `X-Keres-Token`; sin cuentas ni publicación en red.
+- **gowitness verificado.** Binario externo lanzado sin shell, con `VERSION` y las huellas SHA-256 de `RELEASES` fijadas en `keres/gowitness.py`. Cambiar de versión es actualizar ambas y repetir `python -m tests.integration_local`.
 - **Contrato = código.** Si el código contradice `docs/CONTRATOS.md`, se corrige uno de los dos en el mismo cambio.
 
 ## Datos reales
@@ -36,7 +36,7 @@ Para probar, usa `ejemplos/` y `tests/`. `portal_datos/`, `salida/`, `pruebas_lo
 
 ## Trampas
 - En Windows el checkout es CRLF: edita con la herramienta de edición o en binario; `sed -i` lo pasa a LF y ensucia el diff.
-- `design/audit-before.json` conserva el nombre antiguo `nmapshot` por ser una instantánea histórica, y `dedalo/static/app.js` lee `prometheus-theme` para migrar el tema elegido en la etapa anterior. Los dos se quedan así.
+- `design/audit-before.json` conserva el nombre antiguo `nmapshot` por ser una instantánea histórica, `keres/static/app.js` lee `dedalo-theme`, `dedalo-audit` y `prometheus-theme` para recuperar lo elegido en etapas anteriores, y `keres/db.py` copia `dedalo.sqlite3` a `keres.sqlite3` (`adopt_previous_database`). `docs/superpowers/` conserva el nombre antiguo. Todo eso se queda así: son los únicos `dedalo` permitidos.
 
 ## Fuera del repo
 La ficha, las decisiones y el roadmap del proyecto viven en el Brain de Doro. Si existe `CLAUDE.local.md`, ahí está dónde y qué actualizar al terminar cada tarea; si no, al terminar resume a Doro qué ha cambiado para que lo registre.

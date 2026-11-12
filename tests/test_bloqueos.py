@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from urllib.parse import urlsplit
 
-from dedalo import gowitness, report
+from keres import gowitness, report
 
 
 def base_sintetica(directory: Path, paginas: dict[str, list[str]]) -> None:

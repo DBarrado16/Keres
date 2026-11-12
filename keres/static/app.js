@@ -2,10 +2,12 @@ const $ = (id) => document.getElementById(id);
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
 let savedTheme = null;
 try {
-  savedTheme = localStorage.getItem("dedalo-theme");
-  if (!["light", "dark"].includes(savedTheme)) {
-    savedTheme = localStorage.getItem("prometheus-theme");
-    if (["light", "dark"].includes(savedTheme)) localStorage.setItem("dedalo-theme", savedTheme);
+  savedTheme = localStorage.getItem("keres-theme");
+  // Keres nace de Dédalo 1.0: se recupera el tema elegido allí ("dedalo-theme") y, antes, en "prometheus-theme".
+  for (const previous of ["dedalo-theme", "prometheus-theme"]) {
+    if (["light", "dark"].includes(savedTheme)) break;
+    savedTheme = localStorage.getItem(previous);
+    if (["light", "dark"].includes(savedTheme)) localStorage.setItem("keres-theme", savedTheme);
   }
 } catch {}
 if (!["light", "dark"].includes(savedTheme)) savedTheme = null;
@@ -20,7 +22,7 @@ applyTheme(savedTheme || (systemTheme.matches ? "dark" : "light"));
 $("theme-toggle").addEventListener("click", () => {
   savedTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   applyTheme(savedTheme);
-  try { localStorage.setItem("dedalo-theme", savedTheme); } catch {}
+  try { localStorage.setItem("keres-theme", savedTheme); } catch {}
 });
 systemTheme.addEventListener("change", event => {
   if (!savedTheme) applyTheme(event.matches ? "dark" : "light");
@@ -43,7 +45,7 @@ let renderKey = "", polling = false, mutating = false;
 let viewVersion = 0, deletionTarget = null;
 let inventory = null, inventoryError = "";
 let audits = [], currentAudit = "", editingAudit = null, resumeUpload = false, firstPoll = true, knownJobs = [];
-try { currentAudit = localStorage.getItem("dedalo-audit") || ""; } catch {}
+try { currentAudit = localStorage.getItem("keres-audit") || localStorage.getItem("dedalo-audit") || ""; } catch {}
 const auditById = (id) => audits.find(audit => audit.id === id);
 const scopeLines = (rules) => rules.map(rule => rule.cidr + (rule.motivo ? "  # " + rule.motivo : "")).join("\n");
 const scopeTag = (value) => value === "excluida" ? '<span class="scope-tag excluded">Excluida</span>' : value === "fuera" ? '<span class="scope-tag">Fuera de alcance</span>' : "";
@@ -63,18 +65,18 @@ function showMigrationFailures(failures) {
   const title = failures.length === 1 ? "Una ejecución anterior no se ha podido recuperar y no aparece en el historial."
     : failures.length + " ejecuciones anteriores no se han podido recuperar y no aparecen en el historial.";
   box.innerHTML = `<strong>${title}</strong>`
-    + "<p>Sus archivos siguen intactos en la carpeta de datos del portal, dentro de la carpeta que lleva ese código. Dedalo lo vuelve a intentar cada vez que se abre el portal; si se corrige el motivo, la ejecución aparecerá sola.</p>"
+    + "<p>Sus archivos siguen intactos en la carpeta de datos del portal, dentro de la carpeta que lleva ese código. Keres lo vuelve a intentar cada vez que se abre el portal; si se corrige el motivo, la ejecución aparecerá sola.</p>"
     + "<ul>" + failures.map(item => `<li>${escapeHtml(item.nombre || "Sin nombre")} (<code>${escapeHtml(item.id)}</code>): ${escapeHtml(item.error)}</li>`).join("") + "</ul>";
 }
 async function request(path, body) {
-  const response = await fetch(path, body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json","X-Dedalo-Token":token},body:JSON.stringify(body)});
+  const response = await fetch(path, body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json","X-Keres-Token":token},body:JSON.stringify(body)});
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "No se pudo completar la operación");
   return data;
 }
 function setAudit(id) {
   currentAudit = id;
-  try { localStorage.setItem("dedalo-audit", id); } catch {}
+  try { localStorage.setItem("keres-audit", id); } catch {}
 }
 function renderAudits() {
   const html = audits.length ? audits.map(audit => `<option value="${audit.id}">${escapeHtml(audit.nombre)}</option>`).join("") : '<option value="">Sin fichas</option>';
@@ -456,7 +458,7 @@ function renderModels(force = false) {
       : `${names.length} modelos disponibles.`);
     if (!models?.error && names.length && !names.includes(iaConfig.modelo)) parts.push(`«${iaConfig.modelo}» no está en esa lista.`);
   }
-  if (!iaConfig.externo) parts.push(iaConfig.clave_definida ? "Clave definida en DEDALO_IA_CLAVE." : "");
+  if (!iaConfig.externo) parts.push(iaConfig.clave_definida ? "Clave definida en KERES_IA_CLAVE." : "");
   status.textContent = parts.filter(Boolean).join(" ");
 }
 async function saveIaConfig(changes) {

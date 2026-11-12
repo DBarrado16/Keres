@@ -1,4 +1,4 @@
-# Auditoría de diseño de Dedalo
+# Auditoría de diseño de Keres
 
 Skill aplicada: [avoid-ai-design 0.4.0](https://github.com/funboy322/avoid-ai-design/blob/main/SKILL.md), copia local en `design/avoid-ai-design`. Perfil: dashboard. Alcance: HTML, CSS y JS del portal; temas claro/oscuro y diálogos. Sin nuevas dependencias de ejecución.
 

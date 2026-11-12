@@ -44,13 +44,13 @@ IA_AVISO = ("Con un servidor de IA fuera de este equipo, lo que se analiza sale 
 
 
 def sin_internet_activo(pedido=None) -> bool:
-    """Si las salidas a internet están apagadas: lo pedido (--sin-internet) y, si no se pidió nada, DEDALO_SIN_INTERNET.
+    """Si las salidas a internet están apagadas: lo pedido (--sin-internet) y, si no se pidió nada, KERES_SIN_INTERNET.
 
     Quien pone la variable no quiere salidas: solo la apagan el vacío, 0, no, false y off; cualquier otro valor la enciende.
     """
     if pedido is not None:
         return bool(pedido)
-    return os.environ.get("DEDALO_SIN_INTERNET", "").strip().lower() not in ("", "0", "no", "false", "off")
+    return os.environ.get("KERES_SIN_INTERNET", "").strip().lower() not in ("", "0", "no", "false", "off")
 
 
 def _motor_version(valor) -> str:
@@ -195,7 +195,7 @@ class PortalStore:
         self.root = Path(root).resolve()
         # Interruptor de las salidas a internet del cruce de vulnerabilidades (NVD, CISA KEV, Exploit-DB, GitHub)
         # y de los servidores de IA que no están en este equipo (también Claude): cada uno lo consulta antes de
-        # conectar. No cubre la autodescarga de gowitness. Orden: argumento (--sin-internet), DEDALO_SIN_INTERNET, False. Quien pone la variable
+        # conectar. No cubre la autodescarga de gowitness. Orden: argumento (--sin-internet), KERES_SIN_INTERNET, False. Quien pone la variable
         # no quiere salidas: solo la apagan el vacío, 0, no, false y off; cualquier otro valor la enciende.
         self.sin_internet = sin_internet_activo(sin_internet)
         self.dns_dominio = dns_dominio
@@ -269,7 +269,7 @@ class PortalStore:
         except Exception:
             self.file_lock.close()
             raise
-        self.worker = threading.Thread(target=self._worker, name="dedalo-capturas", daemon=True)
+        self.worker = threading.Thread(target=self._worker, name="keres-capturas", daemon=True)
         self.worker.start()
 
     def database(self):
@@ -1334,7 +1334,7 @@ class PortalStore:
         """Lanza actualizar_nvd en un hilo aparte al arrancar el portal; con `sin_internet` ni se intenta (None)."""
         if self.sin_internet:
             return None
-        hilo = threading.Thread(target=self.actualizar_nvd, name="dedalo-nvd", daemon=True)
+        hilo = threading.Thread(target=self.actualizar_nvd, name="keres-nvd", daemon=True)
         hilo.start()
         return hilo
 
@@ -2021,7 +2021,7 @@ class PortalStore:
                 self._capture_state(job_id, "en_curso")
                 meta["estado"] = "en_curso"
             directory = self.directory(job_id)
-            command = [sys.executable, "-u", "-m", "dedalo", "capturar"]
+            command = [sys.executable, "-u", "-m", "keres", "capturar"]
             command += [str(p) for p in sorted((directory / "entradas").glob("nmap-*.txt"))]
             command += ["-r", str(directory / "rangos.txt"), "--solo-rangos", "--excluir", str(directory / "excluir.txt"),
                         "-o", str(directory / "resultado"),
@@ -2251,7 +2251,7 @@ class PortalServer(ThreadingHTTPServer):
 
 
 class PortalHandler(BaseHTTPRequestHandler):
-    server_version = "dedalo"
+    server_version = "keres"
     def setup(self):
         super().setup()
         self.connection.settimeout(30)
@@ -2323,7 +2323,7 @@ class PortalHandler(BaseHTTPRequestHandler):
             path = urlsplit(self.path).path
             parts = path.strip("/").split("/")
             if mutate:
-                if self.headers.get("X-Dedalo-Token") != store.token:
+                if self.headers.get("X-Keres-Token") != store.token:
                     self.reject("Sesión caducada; recarga la página", 403)
                     return
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
@@ -2505,8 +2505,8 @@ def ensure_gowitness(explicit):
     if binario and gowitness.installed_version(binario) == gowitness.VERSION:
         return  # ya está la versión fijada
     if binario:
-        # En WSL/Kali suele haber un gowitness del PATH de otra versión que no conoce los flags que usa Dédalo.
-        print(f"El gowitness disponible no es la versión {gowitness.VERSION} que Dédalo necesita; descargando el oficial…", flush=True)
+        # En WSL/Kali suele haber un gowitness del PATH de otra versión que no conoce los flags que usa Keres.
+        print(f"El gowitness disponible no es la versión {gowitness.VERSION} que Keres necesita; descargando el oficial…", flush=True)
     try:
         gowitness.install_gowitness(log=lambda text: print(text, flush=True))
     except ValueError as exc:
@@ -2548,9 +2548,9 @@ def serve_portal(args):
         print(BANNER, flush=True)
     report.comprobar_longitud(Path(args.datos), report.HOLGURA_DATOS)
     ensure_gowitness(args.gowitness)
-    # --ollama HOST es un atajo de --ia-url HOST/v1 y manda sobre él. Con --sin-internet (o DEDALO_SIN_INTERNET)
+    # --ollama HOST es un atajo de --ia-url HOST/v1 y manda sobre él. Con --sin-internet (o KERES_SIN_INTERNET)
     # un servidor de IA de fuera de este equipo no se admite ni como valor inicial.
-    sin_internet = sin_internet_activo(True if args.sin_internet else None)  # None: decide DEDALO_SIN_INTERNET
+    sin_internet = sin_internet_activo(True if args.sin_internet else None)  # None: decide KERES_SIN_INTERNET
     ollama = args.ollama.rstrip("/").removesuffix("/v1") if args.ollama else None  # quien escribe /v1 de más, vale
     ia_url, _ = modelo.check_url(ollama + "/v1" if ollama else args.ia_url, sin_internet)
     ollama = ollama or ollama_de(ia_url)

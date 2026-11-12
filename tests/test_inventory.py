@@ -4,8 +4,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from dedalo import inventory, parser, report, targets, vulnerabilidades
-from tests.test_dedalo import ROOT
+from keres import inventory, parser, report, targets, vulnerabilidades
+from tests.test_keres import ROOT
 
 
 class InventoryTests(unittest.TestCase):

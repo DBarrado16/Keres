@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 
-from dedalo import auditoria, db
+from keres import auditoria, db
 
 
 def lectura(servicio_id, origen, producto, version="", confianza=None):

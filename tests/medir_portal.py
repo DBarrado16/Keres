@@ -19,10 +19,10 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, str(Path.cwd()))
 try:
-    from dedalo import auditoria
-    from dedalo.web import PortalStore
+    from keres import auditoria
+    from keres.web import PortalStore
 except ImportError:
-    sys.exit("Ejecútalo desde la carpeta del repo de Dédalo.")
+    sys.exit("Ejecútalo desde la carpeta del repo de Keres.")
 
 
 def nmap(network, ports):

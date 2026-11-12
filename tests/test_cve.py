@@ -2,7 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from dedalo import cve, db
+from keres import cve, db
 
 
 def regla(producto, vendor="apache", v_ini=None, v_ini_incl=1, v_fin=None, v_fin_incl=0, parte="a"):

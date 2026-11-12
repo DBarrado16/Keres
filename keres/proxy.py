@@ -353,7 +353,7 @@ class Proxy:
             raise RuntimeError("el proxy ya está en marcha")
         self._servidor = _Servidor(self)
         self._hilo = threading.Thread(target=self._servidor.serve_forever, kwargs={"poll_interval": 0.05},
-                                      name="dedalo-proxy", daemon=True)
+                                      name="keres-proxy", daemon=True)
         self._hilo.start()
         return self._servidor.server_address[1]
 

@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from dedalo import proxy, targets
+from keres import proxy, targets
 
 
 class ReglaDePasoTests(unittest.TestCase):

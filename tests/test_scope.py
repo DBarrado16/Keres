@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from dedalo import cli, targets
-from tests.test_dedalo import ROOT
+from keres import cli, targets
+from tests.test_keres import ROOT
 
 
 class ScopeTests(unittest.TestCase):

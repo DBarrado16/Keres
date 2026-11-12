@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from dedalo import cli, report
-from tests.test_dedalo import ROOT
+from keres import cli, report
+from tests.test_keres import ROOT
 
 
 class RutasLargasTests(unittest.TestCase):

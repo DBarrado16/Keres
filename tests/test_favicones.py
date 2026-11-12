@@ -7,7 +7,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from dedalo import favicones
+from keres import favicones
 
 
 def _handler(cuerpo: bytes, content_type: str):

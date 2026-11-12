@@ -1,4 +1,4 @@
-"""Interfaz de comandos de dedalo."""
+"""Interfaz de comandos de keres."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def model_option(check):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    command = argparse.ArgumentParser(prog="dedalo", description="Capturas web desde resultados nmap, agrupadas por rango y subred.")
+    command = argparse.ArgumentParser(prog="keres", description="Capturas web desde resultados nmap, agrupadas por rango y subred.")
     command.add_argument("--version", action="version", version=__version__)
     subcommands = command.add_subparsers(dest="command", required=True)
     capture = subcommands.add_parser("capturar", help="Leer nmap y capturar sus servicios web")
@@ -87,12 +87,12 @@ def build_parser() -> argparse.ArgumentParser:
     portal.add_argument("--gowitness", help="Ejecutable de gowitness v3")
     portal.add_argument("--nmap", help="Ejecutable de Nmap para escanear desde el portal (por defecto, el del sistema)")
     portal.add_argument("--abrir", action="store_true", help="Abrir el portal en el navegador")
-    # argparse pasa por `type` también un valor por defecto de texto: DEDALO_MODELO se comprueba igual.
-    # Sin espacios alrededor: en cmd, «set DEDALO_MODELO=modelo » guarda el espacio final.
+    # argparse pasa por `type` también un valor por defecto de texto: KERES_MODELO se comprueba igual.
+    # Sin espacios alrededor: en cmd, «set KERES_MODELO=modelo » guarda el espacio final.
     portal.add_argument("--modelo", type=model_option(modelo.check_model),
-                        default=os.environ.get("DEDALO_MODELO", "").strip() or modelo.DEFAULT_MODEL,
+                        default=os.environ.get("KERES_MODELO", "").strip() or modelo.DEFAULT_MODEL,
                         help="Modelo con el que se propone priorizar con IA; en el portal se puede "
-                             f"elegir otro (DEDALO_MODELO o {modelo.DEFAULT_MODEL})")
+                             f"elegir otro (KERES_MODELO o {modelo.DEFAULT_MODEL})")
     portal.add_argument("--ia-url", type=model_option(lambda url: modelo.check_url(url)[0]), default=modelo.IA_URL,
                         help="Servidor de IA compatible con OpenAI (Ollama, llama.cpp, LM Studio, OpenRouter…), con su /v1 "
                              f"({modelo.IA_URL}). Uno que no esté en este equipo exige https y que lo aceptes en el portal; "
@@ -109,7 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
     portal.add_argument("--sin-internet", action="store_true",
                         help="Apagar las salidas a internet del cruce de vulnerabilidades (NVD, CISA KEV, Exploit-DB, "
                              "GitHub) y los servidores de IA que no estén en este equipo (también Claude): solo datos "
-                             "locales; también con DEDALO_SIN_INTERNET=1")
+                             "locales; también con KERES_SIN_INTERNET=1")
 
     show = subcommands.add_parser("ver", help="Abrir el visor de una subred, un rango o todo")
     show.add_argument("salida", help="Carpeta de una ejecución")
@@ -248,7 +248,7 @@ def capture(args) -> int:
     # Creación exclusiva: dos procesos no pueden reclamar la misma salida vacía.
     with (root / report.MANIFEST).open("x", encoding="utf-8") as file:
         file.write("{}")
-    manifest = {"version": 1, "dedalo": __version__,
+    manifest = {"version": 1, "keres": __version__,
                 "inicio": datetime.now(timezone.utc).isoformat(), "estado": "en_curso",
                 "entradas": [str(Path(p).resolve()) for p in args.ficheros],
                 "rangos": args.rangos, "opciones": opts, "grupos": groups}
@@ -392,7 +392,7 @@ def capture(args) -> int:
     manifest["fin"] = datetime.now(timezone.utc).isoformat()
     report.write_index(root, manifest)
     print(f"Resultado: {shots}/{count} capturas. Índice: {root / 'indice.csv'}")
-    print(f'Visor: python -m dedalo ver "{root}"')
+    print(f'Visor: python -m keres ver "{root}"')
     return 130 if interrupted else (1 if has_error else (3 if shots < count else 0))
 
 
@@ -436,7 +436,16 @@ def install(args) -> int:
     return 0
 
 
+def avisar_variables_anteriores(entorno, salida=None) -> None:
+    """Keres nace de Dédalo 1.0: sus variables DEDALO_* ya no se leen; avisa con el nombre nuevo (nunca el valor)."""
+    salida = salida or sys.stderr
+    for nombre in sorted(entorno):
+        if nombre.startswith("DEDALO_") and "KERES_" + nombre[len("DEDALO_"):] not in entorno:
+            print(f"Aviso: {nombre} ya no se usa; la variable de Keres es KERES_{nombre[len('DEDALO_'):]}.", file=salida, flush=True)
+
+
 def main(argv: list[str] | None = None) -> int:
+    avisar_variables_anteriores(os.environ)
     command = build_parser()
     if argv is None:
         argv = sys.argv[1:]

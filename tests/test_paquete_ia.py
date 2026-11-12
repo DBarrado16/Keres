@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from dedalo import auditoria, db, gowitness, parser
+from keres import auditoria, db, gowitness, parser
 from tests.test_gowitness_fingerprint import build_gowitness_db
 
 XML = """<?xml version="1.0"?>
@@ -113,7 +113,7 @@ class PaqueteIATests(unittest.TestCase):
         paquete = auditoria.paquete_ia(self.con, self.audit, self.root)
         self.assertEqual([a["ip"] for a in paquete["activos"]], ["192.0.2.10"])
         activo = paquete["activos"][0]
-        self.assertIn("Linux 5.4", activo["nmap_xml"])  # el host entero, no solo lo que Dédalo entiende
+        self.assertIn("Linux 5.4", activo["nmap_xml"])  # el host entero, no solo lo que Keres entiende
         servicio = activo["servicios"][0]
         self.assertEqual(servicio["cpe"], ["cpe:/a:nginx:nginx:1.18.0"])
         self.assertEqual(servicio["producto"], "nginx")

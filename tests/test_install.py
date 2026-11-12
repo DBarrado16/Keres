@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 import urllib.error
 
-from dedalo import cli, gowitness, web
+from keres import cli, gowitness, web
 
 CONTENT = b"binario-de-prueba"
 RELEASE = ("gowitness-prueba", hashlib.sha256(CONTENT).hexdigest())
@@ -23,9 +23,9 @@ class InstallTests(unittest.TestCase):
         self.temp.cleanup()
 
     def install(self, content=CONTENT, error=None):
-        response = patch("dedalo.gowitness.urllib.request.urlopen",
+        response = patch("keres.gowitness.urllib.request.urlopen",
                          side_effect=error, return_value=io.BytesIO(content))
-        with patch("dedalo.gowitness.release_for_this_system", return_value=RELEASE), response as opener:
+        with patch("keres.gowitness.release_for_this_system", return_value=RELEASE), response as opener:
             try:
                 return gowitness.install_gowitness(self.target, log=lambda text: None)
             finally:
@@ -58,31 +58,31 @@ class InstallTests(unittest.TestCase):
                 gowitness.release_for_this_system()
 
     def test_portal_downloads_only_when_missing_and_starts_on_failure(self):
-        with patch("dedalo.web.gowitness.install_gowitness") as install:
+        with patch("keres.web.gowitness.install_gowitness") as install:
             web.ensure_gowitness("C:/ruta/indicada/gowitness.exe")
-            with patch("dedalo.web.gowitness.find_gowitness", return_value="existente"), \
-                 patch("dedalo.web.gowitness.installed_version", return_value=gowitness.VERSION):
+            with patch("keres.web.gowitness.find_gowitness", return_value="existente"), \
+                 patch("keres.web.gowitness.installed_version", return_value=gowitness.VERSION):
                 web.ensure_gowitness(None)
             install.assert_not_called()
         output = io.StringIO()
-        with patch("dedalo.web.gowitness.find_gowitness", side_effect=ValueError("falta")), \
-             patch("dedalo.web.gowitness.install_gowitness", side_effect=ValueError("sin red")), \
+        with patch("keres.web.gowitness.find_gowitness", side_effect=ValueError("falta")), \
+             patch("keres.web.gowitness.install_gowitness", side_effect=ValueError("sin red")), \
              contextlib.redirect_stdout(output):
             web.ensure_gowitness(None)
         self.assertIn("Aviso: sin red", output.getvalue())
 
     def test_installed_version_parses_gowitness_output(self):
         salida = subprocess.CompletedProcess([], 0, stdout="gowitness\nVersion: v3.2.0 (abc)\n", stderr="")
-        with patch("dedalo.gowitness.subprocess.run", return_value=salida):
+        with patch("keres.gowitness.subprocess.run", return_value=salida):
             self.assertEqual(gowitness.installed_version("cualquiera"), "3.2.0")
-        with patch("dedalo.gowitness.subprocess.run", side_effect=OSError("no existe")):
+        with patch("keres.gowitness.subprocess.run", side_effect=OSError("no existe")):
             self.assertIsNone(gowitness.installed_version("cualquiera"))
 
     def test_portal_redownloads_a_gowitness_of_the_wrong_version(self):
         # En WSL/Kali hay un gowitness del PATH de otra versión: la app debe bajar sola el fijado.
-        with patch("dedalo.web.gowitness.find_gowitness", return_value="viejo"), \
-             patch("dedalo.web.gowitness.installed_version", return_value="2.1.0"), \
-             patch("dedalo.web.gowitness.install_gowitness") as install, \
+        with patch("keres.web.gowitness.find_gowitness", return_value="viejo"), \
+             patch("keres.web.gowitness.installed_version", return_value="2.1.0"), \
+             patch("keres.web.gowitness.install_gowitness") as install, \
              contextlib.redirect_stdout(io.StringIO()):
             web.ensure_gowitness(None)
         install.assert_called_once()
@@ -91,9 +91,9 @@ class InstallTests(unittest.TestCase):
         self.target.parent.mkdir()
         self.target.write_bytes(CONTENT)
         output = io.StringIO()
-        with patch("dedalo.cli.gowitness.local_binary", return_value=self.target), \
-             patch("dedalo.cli.gowitness.release_for_this_system", return_value=RELEASE), \
-             patch("dedalo.cli.gowitness.install_gowitness") as install, contextlib.redirect_stdout(output):
+        with patch("keres.cli.gowitness.local_binary", return_value=self.target), \
+             patch("keres.cli.gowitness.release_for_this_system", return_value=RELEASE), \
+             patch("keres.cli.gowitness.install_gowitness") as install, contextlib.redirect_stdout(output):
             self.assertEqual(cli.main(["instalar"]), 0)
         install.assert_not_called()
         self.assertIn("coincide con", output.getvalue())

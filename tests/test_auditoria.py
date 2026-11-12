@@ -8,8 +8,8 @@ import tempfile
 import unittest
 import uuid
 
-from dedalo import auditoria, db, inventory, parser
-from tests.test_dedalo import ROOT
+from keres import auditoria, db, inventory, parser
+from tests.test_keres import ROOT
 
 
 class ImportTests(unittest.TestCase):

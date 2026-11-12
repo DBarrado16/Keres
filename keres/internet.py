@@ -1,4 +1,4 @@
-"""Único punto por el que Dédalo sale a internet (NVD, CISA KEV, Exploit-DB y GitHub): peticiones GET con librería estándar.
+"""Único punto por el que Keres sale a internet (NVD, CISA KEV, Exploit-DB y GitHub): peticiones GET con librería estándar.
 
 No decide cuándo salir: quien llama comprueba antes el interruptor `sin_internet` (y el alcance, si el
 dato viene de un activo) y no llama aquí si está activado. Va sin el proxy del sistema (como modelo.py y
@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import urllib.request
 
-AGENTE = "Dedalo"
+AGENTE = "Keres"
 _TROZO = 1 << 20  # las descargas se leen y escriben de MB en MB: un feed grande no pasa entero por memoria
 
 # Sin ProxyHandler, urllib usaría HTTP_PROXY o el proxy de Windows.

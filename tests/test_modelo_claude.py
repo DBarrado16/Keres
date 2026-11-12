@@ -4,7 +4,7 @@ import threading
 import unittest
 from contextlib import contextmanager
 
-from dedalo import modelo
+from keres import modelo
 
 
 @contextmanager
