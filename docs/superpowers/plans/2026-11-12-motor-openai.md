@@ -186,4 +186,11 @@ Decide un detalle de la tarea 2 antes de escribirla. Lo hace quien ejecuta, a ma
 
 ## Resultado de la medición
 
-*(la rellena la tarea 1)*
+Medido el 2026-11-12 con Ollama 0.32.1 (`OLLAMA_NO_CLOUD=1`), el prompt real de `prioridad.build_prompt` (un controlador de dominio de ejemplo) y `response_format` con `prioridad.ESQUEMA`:
+
+| Modelo | Sin `reasoning_effort` | Con `"reasoning_effort": "none"` |
+| --- | --- | --- |
+| `qwen2.5-coder:7b` (sin razonamiento) | 14,3 s (incluye cargar el modelo) | 3,4 s |
+| `qwen3:8b` (razonamiento) | 28,5 s | 3,1 s |
+
+Las cuatro respuestas cumplieron el esquema (nivel `alta`). **Regla para la tarea 2:** `reasoning_effort: "none"` se envía **solo a destinos locales** y va en la petición completa, de modo que el reintento mínimo tras un 400 lo quita; a un destino externo no se envía nunca. No hace falta conservar la API propia de Ollama.
