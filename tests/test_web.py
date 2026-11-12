@@ -609,6 +609,23 @@ class PortalTests(unittest.TestCase):
         self.assertEqual({(name, host) for _, name, host, _ in calls}, {(web.modelo.DEFAULT_MODEL, web.modelo.OLLAMA)})
         self.assertTrue(all(schema == web.prioridad.ESQUEMA for *_, schema in calls))  # el modelo contesta con el esquema
 
+    def test_analysis_gives_the_model_what_the_capture_saw_of_each_service(self):
+        job = self.create()
+        calls = []
+
+        def model(prompt, name, host, timeout=120, schema=None):
+            calls.append(prompt)
+            return json.dumps({"rol": "Servidor web", "nivel": "media", "motivo": "Por su web.", "siguiente": "Revisar."})
+
+        vista = {("10.10.5.10", "tcp", 443): {"codigo_http": 200, "cabeceras": {"Server": "nginx/1.18.0"},
+                                              "html": "<h1>Panel</h1><input type='password'>"}}
+        with patch("dedalo.web.auditoria.web_por_servicio", return_value=vista):
+            self.analyse(job["id"], model)
+        prompt = next(p for p in calls if '"10.10.5.10"' in p)
+        self.assertIn("nginx/1.18.0", prompt)
+        self.assertIn('"formulario_login": true', prompt)
+        self.assertFalse(any("nginx/1.18.0" in p for p in calls if '"10.10.6.20"' in p))  # solo el servicio capturado
+
     def test_analysis_without_the_model_ends_in_error_and_says_why(self):
         job = self.create()
         with redirect_stderr(io.StringIO()):
@@ -1830,6 +1847,10 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertIn("alcance", json.loads(content)["error"])
         self.assertEqual(self.request("/api/audits/" + "b" * 32, {"nombre": "X", "incluir": ""})[0], 404)
+        self.assertEqual(self.request("/api/audits/" + "b" * 32 + "/paquete-ia")[0], 404)
+        status, content = self.request("/api/audits/" + self.audit["id"] + "/paquete-ia")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(content)["version"], 1)
 
     def test_a_capture_in_progress_gets_the_scope_changes(self):
         # Regla 0.3.4: una exclusión hecha con la captura ya lanzada llega a su alcance vivo.

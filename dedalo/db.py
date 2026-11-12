@@ -373,6 +373,20 @@ CREATE INDEX captura_evidencia ON captura (evidencia_id);
 CREATE INDEX deteccion_ejecucion ON deteccion (ejecucion_id);
 CREATE INDEX credencial_resultado_ejecucion ON credencial_resultado (ejecucion_id);
 """,
+    # Respuesta HTTP de cada captura (cabeceras, tecnologías, TLS y código fuente que gowitness vio), para
+    # el paquete de priorización con IA. Antes solo vivía en la base de gowitness, dentro de la carpeta de
+    # la ejecución. Una fila por captura: el UNIQUE de `captura_id` es también su índice.
+    11: """
+CREATE TABLE respuesta_http (
+  id            INTEGER PRIMARY KEY,
+  captura_id    INTEGER NOT NULL UNIQUE REFERENCES captura(id) ON DELETE CASCADE,
+  cabeceras     TEXT NOT NULL DEFAULT '{}',
+  tecnologias   TEXT NOT NULL DEFAULT '[]',
+  tls           TEXT NOT NULL DEFAULT '{}',
+  html          TEXT NOT NULL DEFAULT '',
+  html_truncado INTEGER NOT NULL DEFAULT 0 CHECK (html_truncado IN (0, 1))
+);
+""",
 }
 
 

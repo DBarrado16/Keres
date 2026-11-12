@@ -8,11 +8,14 @@ import json
 from pathlib import Path
 import sqlite3
 import uuid
+import xml.etree.ElementTree as ET
 
-from . import report, targets
+from . import gowitness, report, targets
 from .parser import Host, Port
 
 IMPORTED = "Importadas"
+MAX_HTML_GUARDADO = 512 * 1024   # código fuente que se conserva por captura; el resto se corta y se marca
+MAX_XML_HOST = 256 * 1024        # Nmap entero de un host en el paquete de IA
 
 
 def now() -> str:
@@ -193,6 +196,26 @@ def capture_of(con: sqlite3.Connection, import_id: str) -> str | None:
     """La ejecución de captura que salió de una importación, si ya se lanzó."""
     row = _derived(con, import_id, "captura")
     return row["id"] if row else None
+
+
+def web_por_servicio(con: sqlite3.Connection, import_id: str) -> dict[tuple[str, str, int], dict]:
+    """Lo que vio la captura de una importación en cada servicio capturado: {(ip, protocolo, puerto): {codigo_http,
+    titulo, cabeceras, tecnologias, tls, html}}. Solo lee la base; es lo que la priorización con IA recibe de la web."""
+    capture_id = capture_of(con, import_id)
+    if not capture_id:
+        return {}
+    found = {}
+    for row in con.execute(
+            "SELECT a.ip, s.protocolo, s.puerto, c.codigo_http, c.titulo, r.cabeceras, r.tecnologias, r.tls, r.html "
+            "FROM captura c JOIN servicio s ON s.id = c.servicio_id JOIN activo a ON a.id = s.activo_id "
+            "LEFT JOIN respuesta_http r ON r.captura_id = c.id "
+            "WHERE c.ejecucion_id = ? AND c.estado = 'capturada' ORDER BY c.id", (capture_id,)):
+        datos = {"codigo_http": row["codigo_http"], "titulo": row["titulo"]}
+        if row["html"] is not None:
+            datos.update(cabeceras=json.loads(row["cabeceras"]), tecnologias=json.loads(row["tecnologias"]),
+                         tls=json.loads(row["tls"]), html=row["html"])
+        found[(row["ip"], row["protocolo"], row["puerto"])] = datos
+    return found
 
 
 def start_capture(con: sqlite3.Connection, import_id: str, options: dict, groups: list[dict],
@@ -822,6 +845,31 @@ def take_engine_state(con: sqlite3.Connection, execution_id: str, manifest: dict
     return (state, end) if changed else None
 
 
+def _respuestas_del_grupo(result_dir: Path, group: dict) -> dict[str, dict]:
+    """Lo que gowitness vio de cada URL del grupo, leído de su base en disco; {} si no hay o no se puede leer.
+    No conecta con nadie: solo lee lo que ya capturó el motor."""
+    if not group.get("carpeta"):
+        return {}
+    try:
+        return gowitness.read_fingerprint(report.inside(result_dir, group["carpeta"]) / gowitness.DB_NAME)
+    except (OSError, sqlite3.Error, ValueError):
+        return {}
+
+
+def _guardar_respuesta(con: sqlite3.Connection, capture_id: int, datos: dict) -> None:
+    """Cabeceras, tecnologías, TLS y código fuente de una captura; repetir el volcado la sustituye."""
+    html = datos.get("html") or ""
+    con.execute(
+        "INSERT INTO respuesta_http (captura_id, cabeceras, tecnologias, tls, html, html_truncado) "
+        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (captura_id) DO UPDATE SET cabeceras = excluded.cabeceras, "
+        "tecnologias = excluded.tecnologias, tls = excluded.tls, html = excluded.html, "
+        "html_truncado = excluded.html_truncado",
+        (capture_id, json.dumps(datos.get("headers") or {}, ensure_ascii=False),
+         json.dumps(datos.get("technologies") or [], ensure_ascii=False),
+         json.dumps(datos.get("tls") or {}, ensure_ascii=False),
+         html[:MAX_HTML_GUARDADO], int(len(html) > MAX_HTML_GUARDADO)))
+
+
 def record_captures(con: sqlite3.Connection, execution_id: str, manifest: dict, result_dir: Path, root: Path,
                     logs: list[Path] = (), mark: int | None = None) -> list[str]:
     """Vuelca en la base los resultados del manifiesto del motor; se puede repetir.
@@ -843,6 +891,7 @@ def record_captures(con: sqlite3.Connection, execution_id: str, manifest: dict, 
     missing = []
     with con:
         for group in manifest["grupos"]:
+            respuestas = _respuestas_del_grupo(result_dir, group)
             for row in group.get("resultados") or []:
                 shot, error = None, row.get("error") or ""
                 if row.get("estado") == "capturada" and row.get("captura"):
@@ -865,6 +914,9 @@ def record_captures(con: sqlite3.Connection, execution_id: str, manifest: dict, 
                 # Los cortes del proxy se sustituyen por los del manifiesto: repetir el volcado no los duplica.
                 capture_id = con.execute("SELECT id FROM captura WHERE ejecucion_id = ? AND url = ?",
                                          (execution_id, row["url"])).fetchone()[0]
+                respuesta = gowitness.find_result(respuestas, row["url"])
+                if respuesta:
+                    _guardar_respuesta(con, capture_id, respuesta)
                 con.execute("DELETE FROM captura_bloqueo WHERE captura_id = ?", (capture_id,))
                 con.executemany(
                     "INSERT INTO captura_bloqueo (captura_id, destino, ip, puerto, motivo) VALUES (?, ?, ?, ?, ?)",
@@ -956,3 +1008,81 @@ def import_capture_history(con: sqlite3.Connection, import_id: str, options: dic
             con.execute("DELETE FROM ejecucion WHERE id = ?", (capture_id,))
         raise
     return capture_id, missing
+
+
+def _nmap_xml_del_host(con: sqlite3.Connection, root: Path, ip: str, execution_id: str) -> tuple[str, bool]:
+    """El `<host>` de `ip` tal cual salió en los Nmap XML originales de una ejecución: el Nmap entero de ese
+    equipo (SO, scripts, traza…), no solo lo que Dédalo interpreta. ("", False) si no hay XML o no lo trae."""
+    for row in con.execute("SELECT ruta FROM evidencia WHERE ejecucion_id = ? AND tipo = 'nmap' ORDER BY id",
+                           (execution_id,)):
+        try:
+            text = report.inside(root, row["ruta"]).read_text(encoding="utf-8-sig", errors="replace")
+            nmaprun = ET.fromstring(text)
+        except (OSError, ValueError, ET.ParseError):
+            continue  # fichero ausente, fuera de la carpeta o no XML (grepable/normal): no hay host entero
+        for node in nmaprun.iter("host"):
+            if any(a.get("addr") == ip for a in node.findall("address")):
+                xml = ET.tostring(node, encoding="unicode")
+                return xml[:MAX_XML_HOST], len(xml) > MAX_XML_HOST
+    return "", False
+
+
+def paquete_ia(con: sqlite3.Connection, audit_id: str, root: Path) -> dict:
+    """Todo lo recogido de los servicios en alcance de una auditoría, listo para priorizar con IA.
+    Por equipo: el Nmap entero (su `<host>` original), y por servicio lo que Nmap dijo (producto, versión, CPE,
+    scripts), la captura (con la huella de su imagen) y la respuesta HTTP (cabeceras, TLS, código fuente).
+    Solo sale lo que está en alcance ahora mismo (docs/CONTRATOS.md 0.3: la exclusión gana); no conecta con nadie.
+    Contiene datos del cliente y, en el código fuente y las cabeceras, posibles secretos."""
+    alcance = scope(con, audit_id)
+    ultima_obs: dict[int, sqlite3.Row] = {}
+    for row in con.execute(
+            "SELECT s.id AS servicio_id, o.* FROM observacion o JOIN servicio s ON s.id = o.servicio_id "
+            "JOIN activo a ON a.id = s.activo_id WHERE a.auditoria_id = ? ORDER BY o.id", (audit_id,)):
+        ultima_obs[row["servicio_id"]] = row
+    ultima_captura: dict[int, sqlite3.Row] = {}
+    for row in con.execute(
+            "SELECT c.id AS captura_id, c.servicio_id, c.url, c.estado, c.url_final, c.codigo_http, c.titulo, c.error, "
+            "c.fecha, e.ruta, e.sha256, e.bytes, r.cabeceras, r.tecnologias, r.tls, r.html, r.html_truncado, "
+            "r.captura_id AS hay_respuesta FROM captura c JOIN servicio s ON s.id = c.servicio_id "
+            "JOIN activo a ON a.id = s.activo_id LEFT JOIN evidencia e ON e.id = c.evidencia_id "
+            "LEFT JOIN respuesta_http r ON r.captura_id = c.id "
+            "WHERE a.auditoria_id = ? AND c.estado != 'pendiente' ORDER BY c.id", (audit_id,)):
+        ultima_captura[row["servicio_id"]] = row
+    activos, omitidos = [], 0
+    for asset in con.execute("SELECT id, ip FROM activo WHERE auditoria_id = ? ORDER BY id", (audit_id,)).fetchall():
+        if alcance.status(asset["ip"]) != targets.Scope.IN:
+            omitidos += 1
+            continue
+        seen = con.execute("SELECT ejecucion_id, nombres, scripts FROM observacion_activo WHERE activo_id = ? "
+                           "ORDER BY id DESC LIMIT 1", (asset["id"],)).fetchone()
+        xml, truncado = _nmap_xml_del_host(con, root, asset["ip"], seen["ejecucion_id"]) if seen else ("", False)
+        servicios = []
+        for svc in con.execute("SELECT id, protocolo, puerto FROM servicio WHERE activo_id = ? "
+                               "ORDER BY protocolo, puerto", (asset["id"],)):
+            obs, cap = ultima_obs.get(svc["id"]), ultima_captura.get(svc["id"])
+            item = {"puerto": svc["puerto"], "protocolo": svc["protocolo"]}
+            if obs:
+                item.update(estado=obs["estado"], servicio=obs["nombre"], tunel=obs["tunel"], producto=obs["producto"],
+                            version=obs["version"], detalle=obs["detalle"], cpe=json.loads(obs["cpe"]),
+                            scripts=json.loads(obs["scripts"]))
+            if cap:
+                item["captura"] = {"url": cap["url"], "estado": cap["estado"], "url_final": cap["url_final"],
+                                   "codigo_http": cap["codigo_http"], "titulo": cap["titulo"], "error": cap["error"],
+                                   "fecha": cap["fecha"],
+                                   "imagen": {"ruta": cap["ruta"], "sha256": cap["sha256"], "bytes": cap["bytes"]}
+                                   if cap["ruta"] else None}
+                if cap["hay_respuesta"] is not None:
+                    item["respuesta_http"] = {"cabeceras": json.loads(cap["cabeceras"]),
+                                              "tecnologias": json.loads(cap["tecnologias"]),
+                                              "tls": json.loads(cap["tls"]), "html": cap["html"],
+                                              "html_truncado": bool(cap["html_truncado"])}
+            servicios.append(item)
+        activos.append({"ip": asset["ip"], "nombres": json.loads(seen["nombres"]) if seen else [],
+                        "scripts": json.loads(seen["scripts"]) if seen else [],
+                        "nmap_xml": xml, "nmap_xml_truncado": truncado, "servicios": servicios})
+    nombre = con.execute("SELECT nombre FROM auditoria WHERE id = ?", (audit_id,)).fetchone()
+    return {"version": 1, "auditoria": {"id": audit_id, "nombre": nombre["nombre"] if nombre else ""},
+            "generado": now(), "activos_total": len(activos), "fuera_de_alcance_omitidos": omitidos,
+            "aviso": "Datos sensibles del cliente: el código fuente y las cabeceras pueden traer secretos. "
+                     "No lo subas a Git ni lo envíes a un servicio externo sin revisarlo.",
+            "activos": activos}

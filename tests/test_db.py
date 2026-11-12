@@ -11,7 +11,7 @@ NEXT = LATEST + 1  # número para migraciones de prueba
 TABLES = {"auditoria", "alcance", "ejecucion", "activo", "servicio", "observacion_activo",
           "observacion", "evidencia", "captura", "prioridad",
           "config", "credencial_catalogo", "credencial_resultado", "deteccion",
-          "cve", "cve_cpe", "vulnerabilidad", "captura_bloqueo"}
+          "cve", "cve_cpe", "vulnerabilidad", "captura_bloqueo", "respuesta_http"}
 
 
 class DatabaseTests(unittest.TestCase):
