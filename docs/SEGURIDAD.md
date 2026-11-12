@@ -35,7 +35,8 @@ El punto débil estaba en la regla central del alcance, y solo en la **captura**
   - A la API de la NVD va el CPE de Nmap, y a GitHub, ids de CVE.
   - Los feeds se descargan al arrancar salvo con `--sin-internet`.
   - Claude viene apagado de serie. Si se activa, además del HTML y las cabeceras también salen el título, el certificado TLS (puede llevar nombres internos) y las tecnologías.
-  - `ANTHROPIC_API_KEY` la heredan los procesos hijos: conviene quitarla de su entorno.
+  - `ANTHROPIC_API_KEY` la heredan los procesos hijos: conviene quitarla de su entorno. Lo mismo con `DEDALO_IA_CLAVE`.
+  - Un servidor de IA externo (OpenRouter, OpenAI…) solo se usa si el operador lo acepta en el portal, y lo que recibe es lo mismo que el modelo local (con un trozo del HTML de las webs capturadas); recortarlo queda pendiente. Con `--sin-internet` no se admite.
 - **Descargas.** El opener común sigue redirecciones, incluso de https a http. Las fuentes son fijas y el TLS se verifica.
 - **Interfaz.** Algunos datos numéricos o del propio servidor se interpolan sin escapar (`app.js`). La CSP lo mitiga; conviene escaparlos por coherencia.
 
