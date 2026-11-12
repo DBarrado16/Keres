@@ -165,6 +165,19 @@ class ModelTests(unittest.TestCase):
                         modelo.list_models(base + "/v1")
                     self.assertNotIn("secreta-xyz", str(caught.exception))
 
+    def test_a_key_with_control_characters_is_refused_without_echoing_it(self):
+        # http.client reflejaría el valor entero de la cabecera en su error: la clave saldría en pantalla y en la terminal.
+        with patch.dict(os.environ, {modelo.CLAVE_IA_ENV: "sk-secreta\r\nX-Inyectada: 1"}), \
+                patch.object(modelo._OPENER, "open") as opened:
+            for ask in (lambda: modelo.generate("p", "m"), lambda: modelo.list_models()):
+                with self.subTest(ask=ask), self.assertRaises(ValueError) as caught:
+                    ask()
+                self.assertNotIn("sk-secreta", str(caught.exception))
+            with self.assertRaises(ValueError) as caught:
+                modelo.generate_claude("p", "m", api_key="sk-claude\r\nX-Inyectada: 1")
+            self.assertNotIn("sk-claude", str(caught.exception))
+        opened.assert_not_called()
+
     def test_the_model_is_reached_directly_even_with_a_system_proxy(self):
         closed_proxy = "http://127.0.0.1:1"  # si se usara el proxy, la conexión fallaría
         clean = {key: value for key, value in os.environ.items() if key.lower() not in ("no_proxy", "http_proxy", "all_proxy")}

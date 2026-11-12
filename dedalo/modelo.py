@@ -281,7 +281,13 @@ def ensure_running(host: str = OLLAMA, wait: float = 20) -> tuple[bool, str]:
 def _pedir(url: str, cuerpo: dict | None, timeout: int, cabeceras: dict | None = None):
     """Una petición al servidor de IA (POST con `cuerpo`, o GET sin él) y su respuesta ya leída como JSON."""
     data = json.dumps(cuerpo).encode("utf-8") if cuerpo is not None else None
-    request = urllib.request.Request(url, data=data, headers=cabeceras or _cabeceras())
+    cabeceras = cabeceras or _cabeceras()
+    # http.client reflejaría el valor entero de una cabecera inválida en su error (la clave, en pantalla y en la
+    # terminal): se rechaza antes, sin repetirla.
+    if not all(valor.isascii() and valor.isprintable() for valor in cabeceras.values()):
+        raise ValueError("La clave tiene caracteres no válidos (saltos de línea o de control): revisa la variable "
+                         "de entorno donde la guardaste.")
+    request = urllib.request.Request(url, data=data, headers=cabeceras)
     try:
         with _OPENER.open(request, timeout=timeout) as response:
             raw = response.read(MAX_RESPUESTA + 1)
