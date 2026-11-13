@@ -224,7 +224,7 @@ function inventoryRows() {
       (!query || [asset.ip, ...asset.nombres, asset.subred, port?.puerto, port?.protocolo, port?.servicio, port?.producto, port?.version, port?.detalle, ...(port?.cpe || [])].join(" ").toLowerCase().includes(query)));
 }
 function exportPairs(webOnly) {
-  // Web = objetivos de captura de la ejecución (80/443 y puertos añadidos en opciones).
+  // Web = objetivos de captura de la ejecución (80/443, otros puertos web detectados y los añadidos en opciones).
   const web = new Set(current.grupos.flatMap(g => g.objetivos.map(t => t.ip + ":" + t.puerto)));
   if (activeTab === "inventory") {
     return inventoryRows().filter(({asset, port}) => port && (!webOnly || (port.protocolo === "tcp" && web.has(asset.ip + ":" + port.puerto))))
@@ -294,7 +294,7 @@ function render() {
   $("start-job").disabled = mutating || !current.total || !engine.ready;
   $("start-job").title = !engine.ready ? "El motor de capturas no está disponible: " + engine.error
     : !current.total ? (skipped ? "Ningún objetivo web está en el alcance de la ficha del cliente"
-      : "No hay puertos web que capturar en estos archivos (80/443 u otros configurados en las opciones)") : "";
+      : "No hay puertos web que capturar en estos archivos (80/443, otros detectados como web u otros configurados en las opciones)") : "";
   $("cancel-job").hidden = !running;
   $("cancel-job").disabled = mutating || current.estado === "deteniendo";
   $("cancel-job").textContent = current.estado === "en_cola" ? "Cancelar trabajo" : current.estado === "deteniendo" ? "Parada solicitada…" : "Detener tras esta subred";

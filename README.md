@@ -100,7 +100,7 @@ El portal está en [http://127.0.0.1:8787](http://127.0.0.1:8787). Desde ahí:
 1. En **Cliente**, elige la ficha del cliente o pulsa **Nueva ficha**: nombre, **rangos autorizados** (un CIDR o IP por línea, o desde un .txt) y, si hace falta, **exclusiones** con su motivo tras `#` (por ejemplo `172.31.253.241  # A10 producción`). Los rangos se escriben una sola vez y los usan todas las capturas de ese cliente. La lista de ejecuciones muestra solo las del cliente elegido.
 2. Pulsa **Nueva captura**, pon nombre a la ejecución y arrastra o selecciona uno o varios nmap (XML, grepable o normal). El formulario muestra el alcance de la ficha.
 3. **Solo se capturan las IP en alcance**: dentro de un rango autorizado y no excluidas. El resto se importa y aparece en Activos con la etiqueta «Fuera de alcance» o «Excluida», pero Keres no se conecta a ellas. Una ficha sin rangos autorizados no puede lanzar capturas. Si editas la ficha, las ejecuciones aún no lanzadas se recalculan; las ya lanzadas no cambian.
-4. Si hace falta, ajusta puertos adicionales, concurrencia, timeout, espera, formato, página completa o el motor del navegador (ver «Motor del navegador y reintento»).
+4. Si hace falta, ajusta puertos adicionales (el portal ya incluye por defecto los otros puertos que Nmap identifica como HTTP/HTTPS; desmarca «Incluir otros servicios HTTP detectados» para limitarte a 80/443), concurrencia, timeout, espera, formato, página completa o el motor del navegador (ver «Motor del navegador y reintento»).
 5. Pulsa **Revisar objetivos**: se muestra el reparto por rango y subred, y cuántos objetivos web quedan fuera de alcance o excluidos, sin hacer conexiones a los objetivos.
 6. Pulsa **Iniciar captura**. Los trabajos se encolan y se ejecutan de uno en uno.
 7. Consulta las imágenes y filtra por rango, subred, estado o texto. Puedes ampliar y descargar imágenes, descargar CSV/JSON o consultar el registro sin salir del portal. **Descargar capturas** en la cabecera de cada subred descarga un ZIP con todas sus capturas, aunque haya filtros activos. Cada imagen se llama `IP_PUERTO_ESQUEMA` (por ejemplo `10.10.5.1_443_https.jpeg`) y el `indice.csv` del ZIP recoge su URL, URL final, código HTTP y título. **Copiar para OneNote** copia al portapapeles todas las capturas de la subred como `IP:puerto` en negrita con su imagen debajo; pégalas en una página de OneNote con Ctrl+V. Las imágenes van incluidas en lo copiado, así que no hace falta que el portal siga abierto al pegar.
@@ -109,7 +109,7 @@ El portal está en [http://127.0.0.1:8787](http://127.0.0.1:8787). Desde ahí:
 Junto a las pestañas Activos, Capturas y Objetivos web hay dos botones que descargan un `.txt` con `IP:puerto`, uno por línea (IPv6 como `[IP]:puerto`), listo para otras herramientas:
 
 - **Exportar hosts**: todos los puertos abiertos TCP y UDP. En Activos aplica todos los filtros; en las demás pestañas, solo rango y subred.
-- **Exportar hosts (web)**: solo los objetivos web de la ejecución (80/443 y los puertos añadidos en las opciones), con los filtros de la pestaña; en Capturas, por ejemplo, **Resultado → Sin captura** exporta solo los que fallaron. **Inventario CSV** y **Inventario JSON** descargan el inventario completo de la ejecución, independientemente de los filtros. Los enlaces de captura permiten abrir la imagen del servicio cuando está disponible.
+- **Exportar hosts (web)**: solo los objetivos web de la ejecución (80/443, los demás puertos que Nmap identifique como HTTP/HTTPS y los añadidos en las opciones), con los filtros de la pestaña; en Capturas, por ejemplo, **Resultado → Sin captura** exporta solo los que fallaron. **Inventario CSV** y **Inventario JSON** descargan el inventario completo de la ejecución, independientemente de los filtros. Los enlaces de captura permiten abrir la imagen del servicio cuando está disponible.
 
 Subir archivos y **lanzar las capturas** no ejecuta ningún escaneo nmap: eso solo lo hace el botón «Escanear con Nmap» (ver «Escaneo con Nmap»). Las conexiones salen del equipo donde corre el servidor. Cerrar la pestaña no detiene las capturas.
 
@@ -308,7 +308,7 @@ Límite conocido: Chromium no manda por el proxy lo que va al propio equipo ni, 
 | `-o, --salida` | Carpeta nueva o vacía. Si se omite: `salida/FECHA-HORA-MICROSEGUNDOS`. |
 | `--simular` / `--dry-run` | Muestra IP, URL y agrupación sin ejecutar gowitness. |
 | `--puertos "8080=http,8443=https"` | Añade puertos al mapa de 80/443; si se repite un puerto, sustituye su esquema. |
-| `--por-servicio` / `--by-service` | Incluye otros puertos que nmap identifique como HTTP/TLS. |
+| `--por-servicio` / `--by-service` | Incluye otros puertos que nmap identifique como HTTP/TLS. En el portal viene activado por defecto; en la consola hay que pedirlo. |
 | `-t, --hilos 6` | Concurrencia dentro de cada subred; las subredes se procesan en orden. |
 | `--timeout 60` | Límite por página, segundos. |
 | `--delay 10` | Espera antes de la captura, segundos (10 por defecto). Para contenido lento, prueba 20–30. |
