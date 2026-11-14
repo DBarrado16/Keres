@@ -50,7 +50,9 @@ def model_waiting_at(call, release, level="alta"):
 
 def payload():
     return {"nombre": "Prueba de portal", "archivos": [{"nombre": "escaneo.xml", "contenido": (ROOT / "ejemplos/escaneo.xml").read_text()}],
-            "opciones": {"timeout": 5, "delay": 0}}
+            # Solo 80 y 443 (3 objetivos con el ejemplo): la mayoría de pruebas cuentan con ese reparto.
+            # Que por defecto se incluyan también los puertos web detectados se prueba aparte.
+            "opciones": {"timeout": 5, "delay": 0, "por_servicio": False}}
 
 
 class PortalTests(unittest.TestCase):
@@ -1498,8 +1500,31 @@ class PortalTests(unittest.TestCase):
         self.assertEqual({item["id"] for item in self.store.list()}, {healthy["id"], old["id"]})
         self.assertEqual(self.store.detail(healthy["id"]), before)
         detail = self.store.detail(old["id"])
-        self.assertEqual((detail["estado"], detail["total"], detail["error"]), ("preparada", 3, ""))
+        self.assertEqual((detail["estado"], detail["total"], detail["error"]), ("preparada", 4, ""))  # con el 8443 detectado por servicio
         self.assertEqual(detail["opciones"], web.options_from({"timeout": 5, "delay": 0}))
+
+    def test_por_defecto_se_capturan_tambien_los_puertos_web_detectados_por_servicio(self):
+        # 10.10.6.20 tiene un http con TLS en el 8443: nmap lo identifica como web, aunque no sea 80 ni 443.
+        self.assertIs(web.options_from({})["por_servicio"], True)
+        data = self.payload()
+        data["opciones"] = {"timeout": 5, "delay": 0}
+        status, content = self.request("/api/jobs", data)
+        self.assertEqual(status, 201, content)
+        job = json.loads(content)
+        self.assertEqual(job["opciones"]["por_servicio"], True)
+        urls = {t["url"] for g in job["grupos"] for t in g["objetivos"]}
+        self.assertIn("https://10.10.6.20:8443/", urls)
+        self.assertEqual(job["total"], 4)
+
+    def test_por_servicio_se_puede_apagar_y_vuelven_solo_80_y_443(self):
+        data = self.payload()
+        data["opciones"] = {**data["opciones"], "por_servicio": False}
+        status, content = self.request("/api/jobs", data)
+        self.assertEqual(status, 201, content)
+        job = json.loads(content)
+        self.assertEqual(job["total"], 3)
+        urls = {t["url"] for g in job["grupos"] for t in g["objetivos"]}
+        self.assertNotIn("https://10.10.6.20:8443/", urls)
 
     def finish_without_engine(self, job_id):
         """Deja la ejecución lanzada y terminada en la base, con sus URL planificadas, sin pasar por el motor."""

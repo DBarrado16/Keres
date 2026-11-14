@@ -161,7 +161,7 @@ def options_from(raw):
     result["puertos"] = text_field(raw.get("puertos", ""), "Puertos", 2000)
     from .targets import parse_port_map
     parse_port_map(result["puertos"])
-    for key, default in (("por_servicio", False), ("pagina_completa", False), ("reintentar", True), ("barra_url", True)):
+    for key, default in (("por_servicio", True), ("pagina_completa", False), ("reintentar", True), ("barra_url", True)):
         result[key] = raw.get(key, default)
         if type(result[key]) is not bool:
             raise ValueError(f"{key}: valor inválido")
