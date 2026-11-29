@@ -286,6 +286,7 @@ En la ficha (**Editar ficha**), en **Salida por túnel SOCKS**, escribe la puert
 - Las capturas de esa ficha salen solo por el túnel, también lo que las webs cargan de internet. Si no responde, no se conecta con nadie.
 - El alcance se sigue comprobando en este equipo, y al túnel se le pide la IP comprobada, nunca un nombre.
 - **Nmap no pasa por SOCKS.** Con la salida activada se desactivan «Escanear con Nmap», el descubrimiento DNS, la prueba de credenciales y el favicon de la detección de versión. Lanza Nmap en el equipo del cliente (por ejemplo `nmap -sT -Pn -sV --top-ports 1000 -oX escaneo.xml RANGO`), tráete el XML e impórtalo.
+- La consulta LDAP del portal sí funciona con la salida activada: sale por el túnel.
 - Cambiar la salida vale para las capturas que se lancen después; la que está en marcha sigue con la que empezó.
 - Límites: sin ping ni UDP; los nombres los resuelve este equipo; con `ssh -D`, un puerto cerrado suele salir como error genérico; va algo más lento.
 
@@ -310,6 +311,7 @@ Con `--filtro` (y opcionalmente `--atributos`, `--scope`, `--sin-objectclass`) h
 - **Sin TLS**, usuario y contraseña viajan **en claro**. Si el DC exige firma LDAP, rechaza el bind simple sin TLS.
 - **Alcance.** Solo consulta un DC en alcance, comprobado en vivo justo antes de conectar.
 - **Contraseña.** Solo en memoria mientras dura la consulta.
+- **Túnel SOCKS.** Con la salida de la ficha activada, la consulta del portal sale por el túnel (nunca directa); la consola `keres ldap` no la usa.
 - El log lleva datos del directorio del cliente: trátalo como tal.
 
 ## Uso desde consola

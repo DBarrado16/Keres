@@ -9,6 +9,10 @@ La web de 127.0.0.1 carga una imagen de 240.0.0.1:81, fuera del alcance de la pr
 y no pública: el proxy de alcance la corta antes de conectar, así que no sale nada del equipo.
 Es una IP reservada (clase E) que no se enruta: si algo la pidiera sin proxy, tampoco
 llegaría a ninguna red.
+
+La salida por túnel SOCKS se prueba con otra IP reservada, 240.0.1.1, que solo existe al
+otro lado de un SOCKS falso (lo lleva a la web de 127.0.0.1): Chrome no manda 127.0.0.0/8 al
+proxy, así que una web local no demostraría que la captura pasó por el túnel.
 """
 
 from __future__ import annotations
@@ -85,6 +89,45 @@ def run(arguments, log, expected=0):
     if result.returncode != expected:
         raise AssertionError(f"Esperaba código {expected}, recibido {result.returncode}: {result.stderr}; log: {log}")
     return result.stdout
+
+
+SOCKS_IP = "240.0.1.1"  # reservada y no enrutable: solo existe al otro lado del SOCKS falso
+
+
+def prueba_socks(destination, http_port, browser):
+    """Captura por un túnel SOCKS y con el túnel caído; el objetivo solo es alcanzable a través de la puerta."""
+    from tests.fake_socks import FalsoSocks, puerto_sin_nadie
+    nmap = destination / "socks.xml"
+    nmap.write_text(f'<nmaprun><host><status state="up"/><address addr="{SOCKS_IP}" addrtype="ipv4"/><ports>'
+                    f'<port protocol="tcp" portid="{http_port}"><state state="open"/><service name="http"/></port>'
+                    '</ports></host></nmaprun>', encoding="utf-8")
+    ranges = destination / "rangos-socks.txt"
+    ranges.write_text("240.0.1.0/24\n")
+    args = ["capturar", str(nmap), "-r", str(ranges), "--solo-rangos", "--puertos", f"{http_port}=http",
+            "--chrome", browser, "--timeout", "12", "--delay", "1", "--hilos", "1", "--formato", "png"]
+    falso = FalsoSocks(redirigir={SOCKS_IP: "127.0.0.1"})
+    try:
+        output = destination / "resultado-socks"
+        run(args + ["-o", str(output), "--socks", falso.texto], destination / "captura-socks.log")
+        manifest = report.load_manifest(output)
+        assert manifest["opciones"]["socks"] == falso.texto, manifest["opciones"]
+        rows = [row for g in manifest["grupos"] for row in g["resultados"]]
+        assert [row["estado"] for row in rows] == ["capturada"], rows
+        assert rows[0]["titulo"] == "Prueba local HTTP" and rows[0]["url_final"].endswith("/portal"), rows
+        assert rows[0]["bloqueos"] == [CORTE_ESPERADO], rows            # lo de fuera se cortó en este equipo
+        pedidas = falso.conexiones()
+        assert any(c["host"] == SOCKS_IP and c["puerto"] == http_port for c in pedidas), pedidas
+        assert all(c["atyp"] in (1, 4) for c in pedidas), pedidas                 # nunca un nombre
+        assert not any(c["host"] == CORTE_ESPERADO["ip"] for c in pedidas), pedidas  # lo cortado no llegó a la puerta
+    finally:
+        falso.cerrar()
+    # Túnel caído desde el principio: no se contacta con nadie y la ejecución queda en error.
+    output = destination / "resultado-socks-caido"
+    run(args + ["-o", str(output), "--socks", f"127.0.0.1:{puerto_sin_nadie()}"],
+        destination / "captura-socks-caido.log", expected=1)
+    manifest = report.load_manifest(output)
+    assert manifest["estado"] == "error", manifest["estado"]
+    assert not any(row["captura"] for g in manifest["grupos"] for row in g["resultados"]), manifest["grupos"]
 
 
 def main():
@@ -228,7 +271,9 @@ def main():
             finally:
                 process.terminate()
                 process.wait(timeout=10)
-        print(f"OK: HTTP + HTTPS + redirección + fallo + índices + vistas + servidor web.\nResultados: {output}", flush=True)
+        prueba_socks(destination, http_port, browser)
+        print(f"OK: HTTP + HTTPS + redirección + fallo + índices + vistas + servidor web + túnel SOCKS.\n"
+              f"Resultados: {output}", flush=True)
         (destination / "validacion.json").write_text(json.dumps({
             "resultado": "OK", "http_puerto": http_port, "https_puerto": https_port,
             "capturas": 4, "sin_captura": 1, "vista": str(view), "salida": str(output),

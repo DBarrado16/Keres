@@ -46,3 +46,16 @@ El punto débil estaba en la regla central del alcance, y solo en la **captura**
 ## No revisado
 - El código de gowitness y go-rod (flags del navegador, descarga de Chromium).
 - `auditoria.py`, `db.py`, `prioridad.py` y `vulnerabilidades.py`, revisados solo en parte.
+
+## Salida por túnel SOCKS (2026-11-18)
+
+Lo que añade la salida SOCKS de la ficha (`keres/socks.py`, `capturar --socks` y las rutas `socks`, `socks-estado` y `socks-probar` del portal). Reglas completas en `docs/CONTRATOS.md` §0.3, regla 2.
+
+- **Falla en cerrado.** Con la salida activada, el proxy de alcance solo conecta a través de la puerta. Si no responde, la conexión se anota como `tunel` y no se intenta directa; el portal y el motor saludan a la puerta antes de cada pasada y, si no responde, no lanzan nada más.
+- **El alcance sigue en este equipo.** La regla de paso se aplica antes de tocar la puerta, y a la puerta se le pide la IP juzgada, nunca un nombre: el otro lado del túnel no puede resolverlo a otra IP. Lo cortado ni siquiera saluda a la puerta.
+- **Solo una puerta local y sin contraseña.** SOCKS5 sin autenticación va en claro: la dirección solo admite `127.0.0.1`, `::1` o `localhost`. Si el túnel acaba en otra máquina (por ejemplo, el `ssh -R` hacia un servidor propio), se trae a este equipo con `ssh -L`.
+- **El indicador no contacta objetivos.** El estado y «Probar» solo hacen el saludo SOCKS5. Verde quiere decir que la puerta responde, no que se llegue a la red del cliente.
+- **Nmap, el DNS, la prueba de credenciales y el favicon no se lanzan con el túnel activado**, tampoco lo que ya estaba en cola, y lo que estaba en marcha se para: saldrían desde este equipo, cuya red puede usar los mismos rangos que la del cliente. El DNS se bloquea también con un servidor DNS elegido y por TCP.
+- **La consulta LDAP del portal sale por el túnel**, nunca directa: se comprueba el alcance aquí y a la puerta se le pide la IP del DC. Si la puerta no responde, o la salida cambia justo antes de conectar, no se conecta. La consola `keres ldap` no usa la salida de la ficha: conecta directa.
+- **Lo público también sale por el túnel** (decisión de Doro, 2026-11-18): todo lo que pasa la regla sale por el mismo camino, también el tráfico de fondo del navegador.
+- **Límites.** Lo que va a `127.0.0.0/8` y al enlace local no pasa por el proxy (H1), así que tampoco por el túnel. Los nombres los resuelve este equipo. Con `ssh -D`, los fallos de conexión se distinguen peor: OpenSSH responde con un error genérico.
