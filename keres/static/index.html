@@ -69,7 +69,7 @@
 </main>
 <dialog id="upload-dialog" aria-labelledby="upload-title">
   <form id="upload-form">
-    <div class="dialog-heading"><div><h2 id="upload-title">Nueva captura</h2><p>Sube los resultados de Nmap y revisa qué servicios se capturarán.</p></div><button type="button" class="icon-button close-upload" aria-label="Cerrar formulario">×</button></div>
+    <div class="dialog-heading"><div><h2 id="upload-title">Importar Nmap</h2><p>Sube los resultados de Nmap y revisa qué servicios se capturarán.</p></div><button type="button" class="icon-button close-upload" aria-label="Cerrar formulario">×</button></div>
     <label class="field">Nombre de la ejecución<input id="job-name" maxlength="120" placeholder="Ej. Red corporativa — septiembre" required></label>
     <div class="form-columns">
       <section><label class="field-label" for="nmap-files">Archivos de Nmap</label>
@@ -81,7 +81,9 @@
         <p class="hint">Solo se capturan las IP de los rangos autorizados que no estén excluidas. Todo lo demás se ve en Activos, pero no se contacta.</p>
       </section>
     </div>
-    <details class="advanced"><summary>Opciones de captura <span>HTTP :80 / HTTPS :443</span></summary>
+    <div id="upload-capture-options">
+    <!-- Un solo bloque para importar y para escanear: app.js lo mueve al diálogo que se abre. -->
+    <details id="capture-options" class="advanced"><summary>Opciones de captura <span>80, 443 y lo que Nmap vea como web</span></summary>
       <div class="option-grid">
         <label class="field">Concurrencia<input id="threads" type="number" min="1" max="32" value="6" required></label>
         <label class="field">Timeout (s)<input id="timeout" type="number" min="1" max="300" value="60" required></label>
@@ -92,6 +94,7 @@
       <label class="field">Puertos adicionales<input id="ports" placeholder="8080=http,8443=https"></label>
       <div class="checks"><label><input id="by-service" type="checkbox" checked> Incluir otros servicios HTTP detectados</label><label><input id="fullpage" type="checkbox"> Página completa</label><label><input id="retry" type="checkbox" checked> Probar el otro esquema (http/https) si falla la conexión y reintentar con el otro motor las páginas que cargan sin imagen</label><label><input id="opt-url-bar" type="checkbox" checked> Barra de URL en las capturas (como un navegador)</label></div>
     </details>
+    </div>
     <p id="upload-error" class="form-error" role="alert" hidden></p>
     <div class="dialog-bottom"><p>La captura comienza después de revisar los objetivos y pulsar «Iniciar captura».</p><button id="prepare-job" class="primary" type="submit">Revisar objetivos</button></div>
   </form>
@@ -165,6 +168,7 @@
       </section>
     </div>
     <div class="checks scan-capture"><label><input id="scan-capture" type="checkbox"> Capturar las webs al terminar</label></div>
+    <div id="scan-capture-options" hidden></div>
     <p id="scan-block" class="form-error" role="alert" hidden></p>
     <p id="scan-summary" class="scan-summary" aria-live="polite"></p>
     <p id="scan-warning" class="notice" role="alert" hidden></p>

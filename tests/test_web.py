@@ -2741,6 +2741,19 @@ class PortalEscaneoTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             self.store.scan_xml("0" * 32)
 
+    def test_scan_lleva_sus_opciones_de_captura_a_la_importacion(self):
+        captura = {"hilos": 3, "timeout": 30, "delay": 2, "formato": "png", "puertos": "8080=http", "por_servicio": False,
+                   "pagina_completa": True, "driver": "gorod", "reintentar": False, "barra_url": False}
+        estado = self.wait_scan(self.run_scan(captura=captura))
+        self.assertEqual(self.store.detail(estado["importacion"])["opciones"], web.options_from(captura))
+
+    def test_scan_sin_opciones_de_captura_usa_las_de_siempre_y_rechaza_unas_invalidas(self):
+        estado = self.wait_scan(self.run_scan())
+        self.assertEqual(self.store.detail(estado["importacion"])["opciones"], web.options_from({}))
+        for malas in ({"driver": "firefox"}, {"hilos": 99}, "texto"):
+            with self.subTest(captura=malas), self.assertRaises(ValueError):
+                self.run_scan(captura=malas)
+
     def test_scan_sin_incluir_no_lanza(self):
         vacia = self.store.create_audit({"nombre": "Vacía", "incluir": ""})
         with self.assertRaises(web.Conflict):

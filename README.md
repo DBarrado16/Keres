@@ -256,7 +256,7 @@ El botón **Escanear con Nmap** de la ficha (junto a la subida de archivos) lanz
 - **Alcance.** Los rangos se trocean en bloques /24 que se escanean de uno en uno; antes de cada trozo se relee el alcance y a Nmap solo se le pasan las IP que siguen en alcance. Si excluyes una IP mientras corre, Nmap se para y el trozo se relanza sin ella (se sondea cada 0,1 s; el alcance solo se relee si la ficha cambió, y queda un margen pequeño hasta que Nmap sale; ver `docs/CONTRATOS.md`, §0.3).
 - **Detener** o cerrar el portal para Nmap. Lo ya terminado se importa como resultado `parcial`.
 - Los hosts sin ningún puerto abierto (con cualquier preset) no se importan, y un host con más de 1.000 puertos abiertos entra sin puertos y con la observación «responde en todos los puertos». Los XML completos quedan como evidencia, con `escaneo.json` y la salida de Nmap, en la carpeta del escaneo.
-- La casilla **Capturar las webs al terminar** encola la captura de la importación resultante.
+- La casilla **Capturar las webs al terminar** encola la captura de la importación resultante; al marcarla aparecen las mismas **Opciones de captura** que al importar, que el portal valida al lanzar el escaneo.
 - **Nombre** (opcional, hasta 120 caracteres): lo lleva el escaneo y también su importación; sin él, «Escaneo Nmap · fecha».
 - **Descargar Nmap** (`GET /api/escaneos/<id>/xml`) devuelve las copias que guardó la importación: un `.xml`, o un `.zip` si hubo varios trozos o perfiles.
 - Al capturar, la barra de la ejecución dice con qué motor del navegador se captura y si se reintenta con el otro.

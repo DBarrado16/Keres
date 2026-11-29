@@ -1598,6 +1598,8 @@ class PortalStore:
         if not isinstance(rangos, list):
             raise ValueError("Rangos inválidos")
         nombre = text_field(payload.get("nombre", ""), "Nombre del escaneo", 120).strip()
+        # Las opciones de la captura que sigue al escaneo (las mismas que al importar); se validan ya, no al terminar.
+        captura = options_from(payload.get("captura", {}))
         with self.lock:
             if self.closing:
                 raise Conflict("El portal se está cerrando")
@@ -1615,7 +1617,7 @@ class PortalStore:
                 escaneo.find_nmap(self.nmap_option)
             except ValueError as exc:
                 raise Conflict(str(exc)) from exc
-            options = {"rangos": [str(red) for red in objetivos], "presets": presets, "capturar": capturar}
+            options = {"rangos": [str(red) for red in objetivos], "presets": presets, "capturar": capturar, "captura": captura}
             with closing(self.database()) as con:
                 scan_id = auditoria.start_scan(con, audit_id, options, nombre=nombre)
             self.pending.put(("escaneo", (scan_id, audit_id)))
@@ -1839,7 +1841,8 @@ class PortalStore:
         """
         with closing(self.database()) as con:
             fila = con.execute("SELECT nombre, opciones FROM ejecucion WHERE id = ?", (scan_id,)).fetchone()
-        presets = json.loads(fila["opciones"]).get("presets", [])
+        opciones_escaneo = json.loads(fila["opciones"])
+        presets = opciones_escaneo.get("presets", [])
         puertos = escaneo.puertos_sondeados(presets) if presets else None
         import_id = uuid.uuid4().hex
         import_dir = self.directory(import_id)
@@ -1853,7 +1856,8 @@ class PortalStore:
                 paths.append(destino)
             hosts = escaneo.limpiar_hosts(parser.merge([parser.parse_file(path) for path in paths]),
                                           puertos_sondeados=puertos)
-            opciones = options_from({})
+            # Las opciones de captura elegidas al lanzar el escaneo (los escaneos anteriores no las traen: por defecto).
+            opciones = options_from(opciones_escaneo.get("captura") or {})
             stamp = now()
             nombre = fila["nombre"] or f"Escaneo Nmap · {stamp}"  # la importación lleva el nombre que se dio al escaneo
             with self.imports, closing(self.database()) as con:

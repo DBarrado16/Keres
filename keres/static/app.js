@@ -159,6 +159,9 @@ function openScan() {
     || '<p class="hint">Esta ficha no tiene rangos IPv4. Añádelos con «Editar ficha».</p>';
   document.querySelectorAll('#scan-form input[name="scan-preset"]').forEach(input => { input.checked = input.value === "rapido"; });
   $("scan-capture").checked = false;
+  llevarOpcionesCaptura($("scan-capture-options"));
+  $("capture-options").open = true;  // aquí solo aparecen al pedir captura: se enseñan ya desplegadas
+  $("scan-capture-options").hidden = true;
   $("scan-name").value = "";
   $("scan-error").hidden = true;
   scanBlocked = !ranges.length ? "La ficha no tiene alcance IPv4 que escanear. Añade rangos con «Editar ficha»."
@@ -769,6 +772,19 @@ function scopeSummary(audit) {
     (audit.excluir.length ? `<p>Excluidos (${audit.excluir.length})</p>${list(audit.excluir)}` : "") +
     '<button type="button" class="link-button" data-edit-audit>Editar ficha</button>';
 }
+// «Opciones de captura»: un solo bloque, el mismo al importar y al escanear con captura; se mueve al diálogo que se abre.
+const opcionesCaptura = () => ({hilos:Number($("threads").value),timeout:Number($("timeout").value),delay:Number($("delay").value),formato:$("format").value,
+  puertos:$("ports").value,por_servicio:$("by-service").checked,pagina_completa:$("fullpage").checked,driver:$("driver").value,
+  reintentar:$("retry").checked,barra_url:$("opt-url-bar").checked});
+function llevarOpcionesCaptura(destino) {
+  destino.append($("capture-options"));
+  // Vuelven a sus valores por defecto (los del HTML) cada vez que se abre un diálogo.
+  $("capture-options").querySelectorAll("input, select").forEach(campo => {
+    if (campo.type === "checkbox") campo.checked = campo.defaultChecked;
+    else if (campo.tagName === "SELECT") campo.value = [...campo.options].find(o => o.defaultSelected)?.value ?? campo.options[0].value;
+    else campo.value = campo.defaultValue;
+  });
+}
 function openUpload() {
   const audit = auditById(currentAudit);
   if (!audit) {
@@ -776,6 +792,8 @@ function openUpload() {
     openAudit(null, "Antes de subir un Nmap, crea la ficha del cliente con sus rangos autorizados.");
     return;
   }
+  llevarOpcionesCaptura($("upload-capture-options"));
+  $("capture-options").open = false;
   $("upload-form").reset();
   files = [];
   fileList();
@@ -884,7 +902,7 @@ $("upload-form").addEventListener("submit", async event => {
     if (!files.length || files.length > 20) throw new Error("Selecciona entre 1 y 20 archivos de nmap.");
     if (files.some(f => f.size > 10 * 1024 * 1024) || files.reduce((s,f)=>s+f.size,0) > 24 * 1024 * 1024) throw new Error("Máximo 10 MB por archivo y 24 MB en total.");
     const payload = {nombre:$("job-name").value,auditoria:currentAudit,archivos:await Promise.all(files.map(async file => ({nombre:file.name,contenido:await file.text()}))),
-      opciones:{hilos:Number($("threads").value),timeout:Number($("timeout").value),delay:Number($("delay").value),formato:$("format").value,puertos:$("ports").value,por_servicio:$("by-service").checked,pagina_completa:$("fullpage").checked,driver:$("driver").value,reintentar:$("retry").checked,barra_url:$("opt-url-bar").checked}};
+      opciones:opcionesCaptura()};
     const result = await request("/api/jobs", payload);
     $("upload-dialog").close();
     notice("");
@@ -1019,14 +1037,21 @@ $("results").addEventListener("click", event => {
 $("close-image").addEventListener("click", () => $("image-dialog").close());
 $("scan-audit").addEventListener("click", openScan);
 document.querySelector(".close-scan").addEventListener("click", () => $("scan-dialog").close());
-$("scan-form").addEventListener("change", updateScanSummary);
+$("scan-form").addEventListener("change", event => {
+  // Las opciones de captura no cambian lo que se escanea: no hace falta recalcular el resumen.
+  if (event.target.closest("#capture-options")) return;
+  $("scan-capture-options").hidden = !$("scan-capture").checked;
+  updateScanSummary();
+});
 $("scan-form").addEventListener("submit", async event => {
   event.preventDefault();
   const launch = $("launch-scan");
   launch.disabled = true;
   $("scan-error").hidden = true;
   try {
-    await request(`/api/audits/${currentAudit}/escanear`, {rangos: scanChecked("scan-range"), presets: scanChecked("scan-preset"), capturar: $("scan-capture").checked, nombre: $("scan-name").value});
+    const capturar = $("scan-capture").checked;
+    await request(`/api/audits/${currentAudit}/escanear`, {rangos: scanChecked("scan-range"), presets: scanChecked("scan-preset"), capturar,
+      nombre: $("scan-name").value, ...(capturar ? {captura: opcionesCaptura()} : {})});
     $("scan-dialog").close();
     await refreshScans();
   } catch (error) {
