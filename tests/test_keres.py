@@ -4,13 +4,15 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import sqlite3
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from keres import cli, gowitness, parser, report, targets, views
+from keres import cli, gowitness, parser, report, socks, targets, views
+from tests.fake_socks import falso as falso_socks
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -301,20 +303,21 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(calls, [])
 
     def test_pages_without_image_are_retried_with_the_other_engine(self):
+        # Por defecto se captura con chromedp y lo que queda sin imagen se reintenta con gorod.
         with tempfile.TemporaryDirectory() as temporary:
             destination, calls = Path(temporary) / "salida", []
             code, output = self.run_with(destination, self.fake_engine(calls))
             self.assertEqual(code, 0, output)
             self.assertEqual([c for c in calls if c[1] == gowitness.RETRY_LOG], [
-                ("chromedp", gowitness.RETRY_LOG, ["https://10.10.5.10/"]),
-                ("chromedp", gowitness.RETRY_LOG, ["https://192.168.1.8/"]),
+                ("gorod", gowitness.RETRY_LOG, ["https://10.10.5.10/"]),
+                ("gorod", gowitness.RETRY_LOG, ["https://192.168.1.8/"]),
             ])
-            self.assertTrue(all(c[0] == "gorod" for c in calls if c[1] == gowitness.LOG_NAME))
+            self.assertTrue(all(c[0] == "chromedp" for c in calls if c[1] == gowitness.LOG_NAME))
             data = report.load_manifest(destination)
-            self.assertEqual((data["estado"], data["opciones"]["driver"], data["opciones"]["retry"]), ("completa", "gorod", True))
+            self.assertEqual((data["estado"], data["opciones"]["driver"], data["opciones"]["retry"]), ("completa", "chromedp", True))
             titles = {r["url"]: r["titulo"] for g in data["grupos"] for r in g["resultados"]}
             self.assertEqual(titles["https://10.10.5.10/"], "Con imagen")
-            self.assertIn("se reintentan con el motor chromedp", output)
+            self.assertIn("se reintentan con el motor gorod", output)
 
     def test_retry_can_be_disabled_and_reports_when_it_also_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -419,6 +422,37 @@ class WorkflowTests(unittest.TestCase):
                              ("http://10.0.0.1:8443/", "capturada", "https://10.0.0.1:8443/"))
             self.assertEqual((group["capturas"], group["sin_captura"], group["estado"]), (1, 0, "completo"))
             self.assertEqual((directory / "sin_captura.txt").read_text(), "")
+
+    def colectar_respuesta_http(self, proxy_line=None):
+        # Una web con imagen y otra que contestó con un error HTTP y sin página (ERR_HTTP_RESPONSE_CODE_FAILURE).
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / "subnet"
+            fake_database(directory, ["http://10.0.0.2:80/"])
+            (directory / gowitness.LOG_NAME).write_text(
+                'ERRO failed to witness target target=http://10.0.0.1:8080/ err="page load error net::ERR_HTTP_RESPONSE_CODE_FAILURE"\n',
+                encoding="utf-8")
+            if proxy_line:
+                (directory / gowitness.PROXY_LOG).write_text(json.dumps(proxy_line) + "\n", encoding="utf-8")
+            group = {"rango": "fuera_de_rango", "subred": "10.0.0.0/24", "carpeta": "subnet",
+                     "objetivos": [{"ip": "10.0.0.1", "port": 8080, "url": "http://10.0.0.1:8080/"},
+                                   {"ip": "10.0.0.2", "port": 80, "url": "http://10.0.0.2:80/"}]}
+            report.collect_group(root, group)
+            return group
+
+    def test_collect_group_respuesta_http_sin_pagina_no_es_incidencia(self):
+        # El servidor contestó (con un error y sin página): no hay nada que capturar, la subred queda completa.
+        group = self.colectar_respuesta_http()
+        fila = group["resultados"][0]
+        self.assertEqual((fila["estado"], fila["sin_pagina"]), ("sin_captura", True))
+        self.assertIn("ERR_HTTP_RESPONSE_CODE_FAILURE", fila["error"])
+        self.assertEqual((group["capturas"], group["sin_captura"], group["sin_pagina"], group["estado"]), (1, 1, 1, "completo"))
+
+    def test_collect_group_respuesta_http_con_fallo_del_proxy_sigue_siendo_incidencia(self):
+        # Con el proxy de alcance, Chrome da el mismo error si el túnel falla: eso sí es una incidencia.
+        group = self.colectar_respuesta_http({"destino": "10.0.0.1:8080", "fallo": "error"})
+        self.assertIs(group["resultados"][0]["sin_pagina"], False)
+        self.assertEqual((group["sin_pagina"], group["estado"]), (0, "parcial"))
 
     def test_collect_group_ni_http_ni_https(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -561,6 +595,81 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(modulo.decidir("10.99.99.99", alcance), modulo.EXCLUIDA)
             self.assertIsNone(modulo.decidir("10.10.5.10", alcance))                   # la planificada pasa
 
+    # --- Salida por túnel SOCKS ---
+
+    def test_socks_fuera_de_este_equipo_no_arranca(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "salida"
+            for puerta in ("10.0.0.1:1080", "127.0.0.1", "127.0.0.1:0"):
+                with self.subTest(puerta=puerta), patch("keres.cli.gowitness.scan_subnet",
+                                                        side_effect=AssertionError("no debe conectar")):
+                    with self.assertRaises(SystemExit):
+                        self.call(self.arguments(destination) + ["--socks", puerta])
+            self.assertFalse(destination.exists())
+
+    def test_capture_con_socks_sale_por_la_puerta(self):
+        falso = falso_socks(self, reenviar=False)
+        for con_socks in (True, False):
+            with self.subTest(con_socks=con_socks), tempfile.TemporaryDirectory() as temporary:
+                destination, instancias, calls = Path(temporary) / "salida", [], []
+                extra = ["--sin-barra-url"] + (["--socks", falso.texto] if con_socks else [])
+                with self._proxy_espiado(instancias):
+                    code, output = self.run_with(destination, self.fake_engine(calls), extra)
+                self.assertIn(code, (0, 3), output)
+                opciones = report.load_manifest(destination)["opciones"]
+                if not con_socks:
+                    self.assertIs(instancias[0]._conectar, socket.create_connection)
+                    self.assertNotIn("socks", opciones)
+                    continue
+                self.assertEqual(opciones["socks"], falso.texto)
+                self.assertIsNot(instancias[0]._conectar, socket.create_connection)
+                # Se saludó a la puerta antes de las pasadas, y solo con el saludo.
+                self.assertTrue(falso.recibido)
+                self.assertTrue(all(item == {"saludo": b"\x05\x01\x00"} for item in falso.recibido))
+                # El conectar del proxy es el del túnel: pide la IP a la puerta.
+                instancias[0]._conectar(("10.10.5.10", 80), timeout=2).close()
+                self.assertEqual(falso.conexiones(), [{"atyp": 1, "host": "10.10.5.10", "puerto": 80}])
+
+    def test_tunel_caido_desde_el_principio_no_contacta_con_nadie(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "salida"
+            code, output = self.run_with(destination, AssertionError("no debe conectar"),
+                                         ["--sin-barra-url", "--socks", falso_socks(self, saludo="cerrar").texto])
+            self.assertEqual(code, 1, output)
+            data = report.load_manifest(destination)
+            self.assertEqual(data["estado"], "error")
+            self.assertEqual(data["grupos"][0]["error"], cli.TUNNEL_DOWN)
+            # Ninguna subred se lanzó, y todas llevan el motivo: nada queda «pendiente» en una ejecución terminada.
+            for grupo in data["grupos"]:
+                self.assertEqual(grupo["error"], cli.TUNNEL_DOWN)
+                self.assertTrue(all(fila["error"] == cli.TUNNEL_DOWN for fila in grupo["resultados"]))
+
+    def test_tunel_que_se_cae_a_mitad_para_y_deja_parcial(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination, calls = Path(temporary) / "salida", []
+            engine = self.fake_engine(calls)
+            estado = {"caido": False}
+
+            def scan(*args, **kwargs):
+                engine(*args, **kwargs)
+                estado["caido"] = True          # el túnel se cae justo después de la primera pasada
+
+            def saludar(puerta, timeout=None):
+                if estado["caido"]:
+                    raise socks.TunelCaido("caído")
+
+            with patch("keres.cli.socks.saludar", side_effect=saludar):
+                code, output = self.run_with(destination, scan, ["--sin-barra-url", "--socks", "127.0.0.1:1080"])
+            self.assertEqual(len(calls), 1, calls)        # ni esquema, ni reintento, ni más subredes
+            self.assertEqual(code, 3, output)
+            data = report.load_manifest(destination)
+            self.assertEqual(data["estado"], "parcial")
+            self.assertIn(cli.TUNNEL_DOWN, output)
+            # Las subredes que ya no se lanzaron llevan el motivo en vez de quedar «pendiente».
+            for grupo in data["grupos"][1:]:
+                self.assertEqual(grupo["error"], cli.TUNNEL_DOWN)
+                self.assertTrue(grupo["resultados"])
+
     def test_blocked_gorod_repeats_the_subnet_with_chromedp(self):
         with tempfile.TemporaryDirectory() as temporary:
             destination, calls, shown = Path(temporary) / "salida", [], []
@@ -568,7 +677,7 @@ class WorkflowTests(unittest.TestCase):
             def engine(*args):
                 shown.append(report.load_manifest(destination).get("aviso", ""))  # lo que ve el portal
                 return inner(*args)
-            code, output = self.run_with(destination, blocked_gorod(calls, engine))
+            code, output = self.run_with(destination, blocked_gorod(calls, engine), ["--driver", "gorod"])
             self.assertIn(LEAKLESS_REASON, shown[0])  # ya mientras se repite la subred
             # Un solo intento con gorod; esa subred y las demás van con chromedp, sin reintentos con gorod.
             self.assertEqual([c[:2] for c in calls], [("gorod", gowitness.LOG_NAME)] + [("chromedp", gowitness.LOG_NAME)] * 3)
@@ -589,7 +698,7 @@ class WorkflowTests(unittest.TestCase):
                     (Path(directory) / log_name).write_text(
                         'ERRO failed to witness target target=http://10.10.6.20:8443/ err="page load error net::ERR_EMPTY_RESPONSE"\n',
                         encoding="utf-8")
-            self.run_with(Path(temporary) / "salida", blocked_gorod(calls, engine), ["--puertos", "8443=http"])
+            self.run_with(Path(temporary) / "salida", blocked_gorod(calls, engine), ["--puertos", "8443=http", "--driver", "gorod"])
             self.assertEqual([c for c in calls if c[1] == gowitness.SCHEME_LOG],
                              [("chromedp", gowitness.SCHEME_LOG, ["https://10.10.6.20:8443/"])])
 
@@ -600,7 +709,7 @@ class WorkflowTests(unittest.TestCase):
             def scan(*args, **kwargs):
                 stop.touch()  # el operador pide parar mientras gorod intenta arrancar
                 return blocked(*args, **kwargs)
-            self.run_with(Path(temporary) / "salida", scan, ["--stop-file", str(stop)])
+            self.run_with(Path(temporary) / "salida", scan, ["--stop-file", str(stop), "--driver", "gorod"])
             self.assertEqual([c[0] for c in calls], ["gorod"])  # sin repetir con chromedp
 
     def test_blocked_gorod_retry_is_tried_only_once(self):
@@ -618,7 +727,7 @@ class WorkflowTests(unittest.TestCase):
             raise subprocess.CalledProcessError(1, ["gowitness"])
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "salida"
-            code, output = self.run_with(destination, blocked_gorod([], broken))
+            code, output = self.run_with(destination, blocked_gorod([], broken), ["--driver", "gorod"])
             self.assertEqual(code, 1, output)
             data = report.load_manifest(destination)
             self.assertTrue(all(g["estado"] == "error" for g in data["grupos"]))
@@ -647,7 +756,7 @@ class WorkflowTests(unittest.TestCase):
             def run(name):
                 calls = []
                 code, output = self.run_with(folder / name, blocked_gorod(calls, self.fake_engine(calls)),
-                                             ["--memoria-motor", str(memory)], binary=str(binary))
+                                             ["--memoria-motor", str(memory), "--driver", "gorod"], binary=str(binary))
                 self.assertEqual(code, 3, output)
                 return [c[0] for c in calls], report.load_manifest(folder / name)
             drivers, _ = run("primera")
@@ -759,7 +868,7 @@ class WorkflowTests(unittest.TestCase):
                     })
                 self.assertNotIn("__COMPAT_LAYER", run.call_args.kwargs["env"])
                 command = run.call_args.args[0]
-                self.assertEqual(command[command.index("--driver") + 1], "gorod")
+                self.assertEqual(command[command.index("--driver") + 1], "chromedp")
                 self.assertEqual(os.environ["__COMPAT_LAYER"], "DetectorsAppHealth")
                 self.assertEqual((Path(temporary) / "urls.txt").read_text().strip(), "http://127.0.0.1:80/")
 

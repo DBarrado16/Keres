@@ -64,7 +64,7 @@ No hace falta entorno virtual ni `pip install`: Keres solo usa la librería est�
 
 Los mismos pasos con estas diferencias: usa `python3` (`python3 -m keres instalar` descarga el binario de Linux y le da permiso de ejecución), instala Chromium con `sudo apt install chromium` y arranca el portal con `python3 -m keres web --abrir`. Probado en Kali sobre WSL 2 (ver «Detalles y límites»).
 
-**Desde WSL.** `python3 -m keres` arranca el portal y lo abre en el navegador de Windows, en `http://127.0.0.1:8787`: WSL 2 reenvía ese puerto al equipo. Si en Windows ya hay otro portal abierto en ese puerto, el navegador verá el de Windows y no el de WSL: ciérralo o arranca el de WSL con `--puerto`. Chromium hace falta igualmente dentro de WSL, porque las capturas las hace el navegador de Linux. **Detectar mis redes** propone la red virtual de WSL, no la de tu equipo: escribe el alcance a mano.
+**Desde WSL.** `python3 -m keres` arranca el portal y lo abre en el navegador de Windows, en `http://127.0.0.1:8787`: WSL 2 reenvía ese puerto al equipo. Si en Windows ya hay otro portal abierto en ese puerto, el navegador verá el de Windows y no el de WSL: ciérralo o arranca el de WSL con `--puerto`. Chromium hace falta igualmente dentro de WSL, porque las capturas las hace el navegador de Linux. **Detectar mis redes** propone la red virtual de WSL, no la de tu equipo: escribe el alcance a mano. Su sección de VPN sí sirve para Tailscale: si en Linux no está su CLI, usa el de Windows (`/mnt/c/Program Files/Tailscale/tailscale.exe`). Las rutas de otras VPN de Windows no se ven desde WSL (en modo *mirrored* sus interfaces se llaman `ethN`).
 
 ### Para testers (WSL)
 
@@ -233,16 +233,26 @@ La pestaña **Credenciales** de una ejecución prueba, contra los servicios en a
 
 Para probarlo de verdad necesitas servicios reales en las IP en alcance (un laboratorio con un panel web y un FTP, por ejemplo); el `ejemplos/laboratorio.xml` sirve para ver qué credenciales se le propondrían a cada servicio, pero esas IP no responden solas.
 
-## Descubrimiento de red
+## DNS
 
-La pestaña **Descubrimiento** de una ejecución pregunta, sobre las IP en alcance de la ficha, en uno de dos modos (como `nslookup`):
+La pestaña **DNS** trabaja sobre la ficha. Muestra sus rangos (con cuántos activos tiene cada uno y cuántos con nombre) y lo encontrado, en tablas paginadas de 50 en 50. Marca algunos rangos (o «Lanzar en todos») y elige qué preguntar sobre sus IP en alcance, en uno de dos modos (como `nslookup`):
 
-- **Nombres (DNS inverso):** le pide a cada IP su nombre al resolvedor del sistema. **No conecta** con los objetivos.
-- **Servidores DNS:** le pregunta a cada IP, por **UDP 53**, por un dominio de sondeo, para ver cuáles responden como servidor DNS. **Esto sí conecta**, así que solo toca IP en alcance (recomprobado en vivo antes de cada consulta). El dominio de sondeo se fija al arrancar con `--dns-dominio` (por defecto `example.com`).
+- **Nombres (DNS inverso):** le pide a cada IP su nombre al resolvedor del sistema, o al servidor DNS que escribas (tiene que estar en alcance). **No conecta** con los objetivos.
+- **Servidores DNS:** le pregunta a cada IP, por el **puerto 53**, por un dominio de sondeo, para ver cuáles responden como servidor DNS. **Esto sí conecta**, así que solo toca IP en alcance (recomprobado en vivo antes de cada consulta). El dominio de sondeo se fija al arrancar con `--dns-dominio` (por defecto `example.com`).
 
-Lo encontrado se guarda como observaciones de esa ejecución: los nombres en el activo, y cada servidor DNS como un servicio `udp/53`. Va por la misma cola que las capturas y el análisis, con su progreso, y se puede parar.
+Junto al **Servidor DNS** se elige el transporte y el ritmo:
 
-Para no teclear la subred a mano, el botón **Detectar mis redes** —en el formulario de la ficha y en esta pestaña— lee las interfaces de **tu propio equipo** (`ipconfig` en Windows, `ip addr` en Linux) y propone sus subredes como alcance. Solo mira las interfaces locales, no conecta con nada, y tú revisas lo que propone antes de guardarlo.
+- **Por TCP:** las consultas van por TCP 53 en vez de UDP. Para el DNS inverso hace falta entonces un servidor DNS: el resolvedor del sistema pregunta por su cuenta.
+- **Espera entre consultas (s):** pausa entre el inicio de una consulta y el de la siguiente, de 0 a 10 segundos, para no saturar el servidor DNS ni hacer ruido.
+
+Lo encontrado se guarda como observaciones: los nombres en el activo, y cada servidor DNS como un servicio `udp/53` (o `tcp/53` si se preguntó por TCP). Volver a descubrir no borra lo anterior: de cada activo vale su último descubrimiento. Va por la misma cola que las capturas y el análisis, uno a la vez por ficha, con su progreso, y se puede parar. El «Paquete para IA» lleva en cada activo los nombres de su Nmap más los del DNS.
+
+Para no teclear la subred a mano, el botón **Detectar mis redes** —en el formulario de la ficha y en esta pestaña— lee las interfaces de **tu propio equipo** (`ipconfig` en Windows, `ip addr` en Linux) y propone sus subredes como alcance. Solo mira tu equipo, no conecta con nada, y tú revisas lo que propone antes de guardarlo.
+
+Debajo aparece **Detectadas por VPN**, con lo que alcanzas por tu VPN (si no hay ninguna, la sección no sale):
+
+- **Tailscale.** Pregunta al servicio local (`tailscale status --json`, en `C:\Program Files\Tailscale\tailscale.exe` o `/usr/bin/tailscale`) por las máquinas del tailnet y las subredes que anuncian. Se añaden a los rangos, con «# Tailscale: nombre», **solo las tuyas y en línea**; las de otros usuarios (nodos compartidos o etiquetados) y las desconectadas salen en la lista, marcadas y sin añadir. Tu propia IP de Tailscale y el /10 de su interfaz ya no se proponen como red del equipo.
+- **Otras VPN** (OpenVPN, WireGuard, FortiClient, AnyConnect, GlobalProtect…). Lee tu tabla de rutas (`route print -4` con `ipconfig /all` en Windows, `ip -4 route` en Linux) y añade, con «# VPN: interfaz», las redes que van por una interfaz de VPN, sin la ruta por defecto. La interfaz se reconoce por su nombre (`tun0`, `wg0`…) o, en Windows, por el nombre o la descripción del adaptador: una VPN con un adaptador de nombre poco común no sale, y una VPN integrada de Windows solo si su nombre lleva «VPN» o «PPP».
 
 ## Escaneo con Nmap
 
@@ -256,9 +266,53 @@ El botón **Escanear con Nmap** de la ficha (junto a la subida de archivos) lanz
 - **Alcance.** Los rangos se trocean en bloques /24 que se escanean de uno en uno; antes de cada trozo se relee el alcance y a Nmap solo se le pasan las IP que siguen en alcance. Si excluyes una IP mientras corre, Nmap se para y el trozo se relanza sin ella (se sondea cada 0,1 s; el alcance solo se relee si la ficha cambió, y queda un margen pequeño hasta que Nmap sale; ver `docs/CONTRATOS.md`, §0.3).
 - **Detener** o cerrar el portal para Nmap. Lo ya terminado se importa como resultado `parcial`.
 - Los hosts sin ningún puerto abierto (con cualquier preset) no se importan, y un host con más de 1.000 puertos abiertos entra sin puertos y con la observación «responde en todos los puertos». Los XML completos quedan como evidencia, con `escaneo.json` y la salida de Nmap, en la carpeta del escaneo.
-- La casilla **Capturar las webs al terminar** encola la captura de la importación resultante.
+- La casilla **Capturar las webs al terminar** encola la captura de la importación resultante; al marcarla aparecen las mismas **Opciones de captura** que al importar, que el portal valida al lanzar el escaneo.
+- **Nombre** (opcional, hasta 120 caracteres): lo lleva el escaneo y también su importación; sin él, «Escaneo Nmap · fecha».
+- **Descargar Nmap** (`GET /api/escaneos/<id>/xml`) devuelve las copias que guardó la importación: un `.xml`, o un `.zip` si hubo varios trozos o perfiles.
+- Al capturar, la barra de la ejecución dice con qué motor del navegador se captura y si se reintenta con el otro.
 
 `--nmap RUTA` existe solo en `web`.
+
+## Auditar a través de un equipo del cliente (túnel SOCKS)
+
+Cuando el cliente no da VPN, sino un equipo dentro de su red, las capturas pueden salir por un túnel SOCKS5 que abres tú en este equipo. Algunas formas de abrirlo (deja la terminal abierta mientras capturas):
+
+- El equipo del cliente tiene servidor SSH: `ssh -N -D 1080 usuario@equipo-del-cliente`.
+- Solo tienes RDP a un Windows con **cliente** SSH: lanza allí `ssh -N -R 1080 usuario@tu-servidor` (pacta con el cliente esa salida). Si ese servidor no es este equipo, trae la puerta con `ssh -N -L 1080:127.0.0.1:1080 usuario@tu-servidor`.
+- SocksOverRDP, chisel o ligolo en modo SOCKS, si el cliente deja ejecutarlos.
+
+En la ficha (**Editar ficha**), en **Salida por túnel SOCKS**, escribe la puerta (`127.0.0.1:1080`), pulsa **Probar** y marca **Activar**. En la columna lateral, el indicador lo dice: verde, la puerta responde; gris, desactivada; rojo, activada y sin respuesta. Verde solo garantiza que el túnel está abierto, no que se llegue a la red del cliente.
+
+- Las capturas de esa ficha salen solo por el túnel, también lo que las webs cargan de internet. Si no responde, no se conecta con nadie.
+- El alcance se sigue comprobando en este equipo, y al túnel se le pide la IP comprobada, nunca un nombre.
+- **Nmap no pasa por SOCKS.** Con la salida activada se desactivan «Escanear con Nmap», el descubrimiento DNS, la prueba de credenciales y el favicon de la detección de versión. Lanza Nmap en el equipo del cliente (por ejemplo `nmap -sT -Pn -sV --top-ports 1000 -oX escaneo.xml RANGO`), tráete el XML e impórtalo.
+- La consulta LDAP del portal sí funciona con la salida activada: sale por el túnel.
+- Cambiar la salida vale para las capturas que se lancen después; la que está en marcha sigue con la que empezó.
+- Límites: sin ping ni UDP; los nombres los resuelve este equipo; con `ssh -D`, un puerto cerrado suele salir como error genérico; va algo más lento.
+
+En consola, lo mismo con `capturar --socks 127.0.0.1:1080`.
+
+## Consulta LDAP para BloodHound
+
+Keres consulta un controlador de dominio con **bind simple**, por defecto por **LDAPS (636)**, y guarda el resultado en el formato del ldapsearch BOF de TrustedSec, que **bofhound** convierte para BloodHound. Escrito con la librería estándar.
+
+En la ficha, **Consulta LDAP**: elige el DC (se proponen las IP en alcance con 636 abierto), el puerto, si va cifrado con TLS, el usuario (`usuario@dominio`, `DOMINIO\usuario` o un DN), la contraseña y el filtro, o una plantilla de la **biblioteca CRTO**; en «Opciones avanzadas», atributos, ámbito y base. El resultado se ve en pantalla y, si hay objetos, el log queda en «Consultas LDAP de esta ficha» para **descargarlo**. También puedes **importar un log** hecho fuera sin conectar con nadie. A los atributos se les mantiene `objectClass` (bofhound lo necesita).
+
+En consola, el volcado completo (dominio, configuración y esquema en un solo log):
+
+```bash
+python -m keres ldap --dc 10.30.0.10 -u "LAB\\ana" -r rangos.txt -o salida/dc01.log
+```
+
+Con `--filtro` (y opcionalmente `--atributos`, `--scope`, `--sin-objectclass`) hace una sola búsqueda y saca las filas por pantalla. `--biblioteca` lista las plantillas sin conectar; `--puerto` y `--sin-tls` eligen el puerto y quitan el cifrado. La contraseña se pide por teclado (o por la entrada estándar), nunca como opción.
+
+**Límites y avisos:**
+- **No se verifica el certificado del DC.** Sobre un LDAPS sin verificar, quien esté en medio podría leer la contraseña del bind: úsalo solo en redes de confianza.
+- **Sin TLS**, usuario y contraseña viajan **en claro**. Si el DC exige firma LDAP, rechaza el bind simple sin TLS.
+- **Alcance.** Solo consulta un DC en alcance, comprobado en vivo justo antes de conectar.
+- **Contraseña.** Solo en memoria mientras dura la consulta.
+- **Túnel SOCKS.** Con la salida de la ficha activada, la consulta del portal sale por el túnel (nunca directa); la consola `keres ldap` no la usa.
+- El log lleva datos del directorio del cliente: trátalo como tal.
 
 ## Uso desde consola
 
@@ -314,8 +368,9 @@ Límite conocido: Chromium no manda por el proxy lo que va al propio equipo ni, 
 | `--delay 10` | Espera antes de la captura, segundos (10 por defecto). Para contenido lento, prueba 20–30. |
 | `--formato jpeg` | `jpeg` o `png`. |
 | `--pagina-completa` | Solicita captura de página completa a gowitness. |
-| `--driver gorod` | Motor con el que gowitness maneja el navegador: `gorod` (por defecto) o `chromedp`. |
+| `--driver gorod` | Motor con el que gowitness maneja el navegador: `chromedp` (por defecto) o `gorod`. |
 | `--sin-reintento` | No prueba el otro esquema (http/https) ni reintenta con el otro motor las páginas que cargan pero no dan imagen. |
+| `--socks 127.0.0.1:PUERTO` | Sale por un túnel SOCKS5 de este equipo (ver «Auditar a través de un equipo del cliente»); si no responde, no se conecta con nadie. |
 | `--sin-barra-url` | No quema la barra con la URL en las capturas (por defecto sí se quema). |
 | `--chrome RUTA` | Navegador que debe utilizar. |
 | `--gowitness RUTA` | Ejecutable de gowitness v3. |
@@ -468,8 +523,9 @@ python -m tests.medir_portal
 - Las tarjetas muestran el error específico del motor, también en ejecuciones antiguas. Un error `ERR_INVALID_AUTH_CREDENTIALS` indica autenticación HTTP requerida; el perfil temporal no comparte las credenciales de tu navegador.
 - Selección automática en Windows: Chrome instalado, Chromium headless de una instalación existente de Playwright y, por último, Edge. `--chrome` tiene prioridad. Chromium headless resolvió un bloqueo de Edge al generar capturas de un panel ORION; no se instala ni se descarga ningún navegador adicional mediante esta detección.
 
-- **Motor del navegador y reintento.** gowitness maneja el navegador con uno de sus dos motores internos, `gorod` o `chromedp`; no hay que instalar nada. Keres usa `gorod` por defecto: con `chromedp` y una espera de 3 s o más, scanme.nmap.org respondía 200 con título pero la captura acababa en `context deadline exceeded`, y con `gorod` se capturaba en unos 5 s. Si una página carga pero se queda sin imagen (`could not grab screenshot`), al terminar su subred se reintenta una vez con el otro motor, en la misma base y con su propio registro `gowitness-reintento.log`. Los errores de conexión no se reintentan. Si el reintento también falla, la tarjeta lo indica. Antes del reintento hay una pasada de esquema: si una URL falla con un error típico de esquema equivocado (`ERR_EMPTY_RESPONSE`, `ERR_INVALID_HTTP_RESPONSE`, `ERR_CONNECTION_RESET`, `ERR_CONNECTION_CLOSED`, `ERR_SSL_PROTOCOL_ERROR` o `ERR_SSL_VERSION_OR_CIPHER_MISMATCH`), se prueba una vez el otro esquema (http↔https) en el mismo IP:puerto y se queda el que responde; el puerto estándar pasa a explícito (`http://ip/` prueba `https://ip:80/`). Solo usa IP:puerto que ya son objetivo y están en alcance, deja `urls-esquema.txt` y `gowitness-esquema.log` en la carpeta de la subred y se desactiva con el mismo interruptor del reintento. Si responde el otro esquema, el informe lleva esa URL; si ninguno, el error empieza por «Ni http ni https respondieron». En el portal ambos ajustes están en **Opciones de captura**.
+- **Motor del navegador y reintento.** gowitness maneja el navegador con uno de sus dos motores internos, `gorod` o `chromedp`; no hay que instalar nada. Keres usa `chromedp` por defecto desde el 16/11/2026 (decisión del usuario: `gorod` arranca a través de `leakless.exe`, que algunos antivirus bloquean; ver el punto siguiente). Antes usaba `gorod`, porque con `chromedp` y una espera de 3 s o más scanme.nmap.org respondía 200 con título pero la captura acababa en `context deadline exceeded`, y con `gorod` se capturaba en unos 5 s; esos casos los cubre el reintento con el otro motor. Si una página carga pero se queda sin imagen (`could not grab screenshot`), al terminar su subred se reintenta una vez con el otro motor, en la misma base y con su propio registro `gowitness-reintento.log`. Los errores de conexión no se reintentan. Si el reintento también falla, la tarjeta lo indica. Antes del reintento hay una pasada de esquema: si una URL falla con un error típico de esquema equivocado (`ERR_EMPTY_RESPONSE`, `ERR_INVALID_HTTP_RESPONSE`, `ERR_CONNECTION_RESET`, `ERR_CONNECTION_CLOSED`, `ERR_SSL_PROTOCOL_ERROR` o `ERR_SSL_VERSION_OR_CIPHER_MISMATCH`), se prueba una vez el otro esquema (http↔https) en el mismo IP:puerto y se queda el que responde; el puerto estándar pasa a explícito (`http://ip/` prueba `https://ip:80/`). Solo usa IP:puerto que ya son objetivo y están en alcance, deja `urls-esquema.txt` y `gowitness-esquema.log` en la carpeta de la subred y se desactiva con el mismo interruptor del reintento. Si responde el otro esquema, el informe lleva esa URL; si ninguno, el error empieza por «Ni http ni https respondieron». En el portal ambos ajustes están en **Opciones de captura**.
 - **Antivirus que bloquea `gorod`.** `gorod` lanza el navegador a través de `leakless.exe`, un ayudante que gowitness extrae en la carpeta temporal (`%TEMP%\leakless-amd64-…`). Hay equipos Windows cuyo Defender lo detecta como troyano (en el de pruebas, el 2026-10-08, `Trojan:Win32/Kepavll!rfn`) y no deja ejecutarlo, así que gowitness termina sin abrir ninguna URL. Las incidencias de go-rod y gowitness lo tratan como un falso positivo, y gowitness 3.2.0 no lo evita. Keres reconoce ese error en `gowitness.log`, repite la subred con `chromedp` y sigue con él el resto de la ejecución, sin reintentos con `gorod`; la cabecera de la ejecución y el registro dan el motivo que devolvió Windows. El portal lo recuerda en `portal_datos/gorod-bloqueado.json`, ligado a la huella de ese gowitness, y las capturas siguientes empiezan ya con `chromedp`, sin más avisos del antivirus. Para volver a probar `gorod`, borra ese fichero; con otro gowitness se prueba solo. En consola no se recuerda y cada ejecución lo intenta una vez; `--driver chromedp --sin-reintento` lo evita. No hace falta desactivar el antivirus ni añadir exclusiones.
+- **Webs que contestan con un error y sin página.** Si el servidor responde con un código de error HTTP y sin contenido, Chrome da `ERR_HTTP_RESPONSE_CODE_FAILURE` y no hay nada que capturar. Esas URL salen en gris como «Respondió sin página» y no cuentan como incidencia: si todo lo demás se capturó, la ejecución queda «Completada». Con el proxy de alcance, Chrome da el mismo error cuando falla el túnel; si el proxy anotó un fallo hacia ese `ip:puerto`, o hubo un corte por alcance, sigue contando como incidencia.
 - Probado en Windows con gowitness 3.2.0, Chrome y Edge, y en Kali 2026.3 sobre WSL 2 con Python 3.14 y Chromium 150 (2026-11-10): `instalar`, las pruebas unitarias, las dos de integración y el portal abierto desde el navegador de Windows. En Kali, el escaneo con Nmap solo se ha probado contra el propio equipo; quedan sin probar las capturas contra equipos reales o por VPN; tampoco se ha probado en un Linux fuera de WSL.
 - Las URI de SQLite que recibe gowitness son relativas a su carpeta, evitando el conflicto de `C:\...` con el formato URI.
 - En Windows, al lanzar Edge, se omite `__COMPAT_LAYER` solo en el entorno del proceso hijo. La capa heredada puede hacer que Edge se relance y rompa su conexión de automatización. No se modifica el entorno del equipo.

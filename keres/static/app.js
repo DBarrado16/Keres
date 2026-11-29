@@ -38,7 +38,7 @@ const cutNotes = (cuts) => cuts?.length
   ? `<div class="cuts">${cutBadge(cuts, false)}${cuts.map(cut => `<p class="cut-line">${escapeHtml(cutText(cut))}</p>`).join("")}</div>` : "";
 const subnetCutsLine = (cuts) => cuts?.length
   ? `<p class="cut-line">En esta subred se cortaron conexiones a: ${escapeHtml(cuts.map(cut => cut.destino + (cut.motivo === "alcance_ilegible" ? " (alcance ilegible)" : " (" + cutReason(cut) + ")")).join(", "))}</p>` : "";
-const labels = {preparada:"Preparada",en_cola:"En cola",en_curso:"Capturando",deteniendo:"Deteniendo",completa:"Completada",parcial:"Con incidencias",error:"Error",cancelada:"Cancelada",interrumpida:"Interrumpida",pendiente:"Pendiente",capturada:"Capturada",sin_captura:"Sin captura",completo:"Completada",alta:"Alta",media:"Media",baja:"Baja",sin_analisis:"Sin análisis",entrada:"Entró",fallo:"No entró"};
+const labels = {preparada:"Preparada",en_cola:"En cola",en_curso:"Capturando",deteniendo:"Deteniendo",completa:"Completada",parcial:"Con incidencias",error:"Error",cancelada:"Cancelada",interrumpida:"Interrumpida",pendiente:"Pendiente",capturada:"Capturada",sin_captura:"Sin captura",sin_pagina:"Respondió sin página",completo:"Completada",alta:"Alta",media:"Media",baja:"Baja",sin_analisis:"Sin análisis",entrada:"Entró",fallo:"No entró"};
 const activeStates = new Set(["en_cola","en_curso","deteniendo"]);
 let token = "", currentId = "", current = null, activeTab = "gallery", files = [], shown = 60, engine = {};
 let renderKey = "", polling = false, mutating = false;
@@ -48,9 +48,26 @@ let audits = [], currentAudit = "", editingAudit = null, resumeUpload = false, f
 try { currentAudit = localStorage.getItem("keres-audit") || localStorage.getItem("dedalo-audit") || ""; } catch {}
 const auditById = (id) => audits.find(audit => audit.id === id);
 const scopeLines = (rules) => rules.map(rule => rule.cidr + (rule.motivo ? "  # " + rule.motivo : "")).join("\n");
+// Texto de fuera (Tailscale, rutas): recortado, sin caracteres de control y siempre como nodo de texto.
+const cortar = (valor, largo = 120) => {
+  const texto = String(valor ?? "").replace(/[\x00-\x1f\x7f]/g, " ").trim();
+  return texto.length > largo ? texto.slice(0, largo - 1) + "…" : texto;
+};
+function nodo(etiqueta, props = {}, ...hijos) {
+  const n = document.createElement(etiqueta);
+  for (const [clave, valor] of Object.entries(props)) {
+    if (clave === "class") n.className = valor;
+    else if (clave === "text") n.textContent = valor;
+    else n.setAttribute(clave, valor);
+  }
+  for (const hijo of hijos.flat()) if (hijo != null) n.append(hijo instanceof Node ? hijo : document.createTextNode(String(hijo)));
+  return n;
+}
 const scopeTag = (value) => value === "excluida" ? '<span class="scope-tag excluded">Excluida</span>' : value === "fuera" ? '<span class="scope-tag">Fuera de alcance</span>' : "";
 const dateText = (value) => new Date(value).toLocaleString("es-ES", {day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"});
 const rangeText = (value) => value === "fuera_de_rango" ? "Fuera de rango" : value;
+// Una web que contestó con un error HTTP y sin página no es una incidencia: se enseña en gris, no como fallo.
+const estadoFila = (row) => row.sin_pagina ? "sin_pagina" : row.estado;
 const badgeClass = (state) => state === "completa" || state === "capturada" ? "complete" : activeStates.has(state) ? "running" : ["error","parcial","sin_captura","interrumpida"].includes(state) ? "error" : "";
 
 function notice(message) {
@@ -85,8 +102,65 @@ function renderAudits() {
   $("audit-select").disabled = !audits.length;
   $("edit-audit").hidden = !auditById(currentAudit);
   $("scan-audit").hidden = !auditById(currentAudit);
+  // Con la salida por túnel activada, Nmap saldría desde este equipo: el portal tampoco lo lanza (y da el motivo).
+  const bloqueoNmap = auditById(currentAudit)?.bloqueos?.nmap || "";
+  $("scan-audit").disabled = Boolean(bloqueoNmap);
+  $("scan-audit").title = bloqueoNmap;
+  $("scan-socks").textContent = bloqueoNmap;
+  $("scan-socks").hidden = !bloqueoNmap;
+  if (socksDe !== currentAudit) refreshSocks(); else renderSocksIndicador();
+  $("ldap-query-audit").hidden = !auditById(currentAudit);
   $("paquete-ia").hidden = !auditById(currentAudit);
   if (currentAudit) $("paquete-ia").href = `/api/audits/${currentAudit}/paquete-ia`;
+}
+// --- Salida por túnel SOCKS de la ficha: verde si la puerta responde, gris desactivada, rojo si no responde ---
+// Lo que bloquea (Nmap, DNS, credenciales) y su texto llegan del portal en cada ficha (`bloqueos`), que además lo rechaza.
+const socksTextos = {desactivada: "Túnel desactivado", conectada: "Túnel activo", sin_conexion: "Túnel sin conexión",
+  sin_probar: "Túnel sin probar"};
+// «Probar» del diálogo habla de la puerta escrita, esté o no activada la salida.
+const socksPrueba = {conectada: "La puerta responde", sin_conexion: "La puerta no responde", sin_probar: "Sin probar"};
+let socksInfo = null, socksDe = null;
+function pintarSocks(dot, texto, estado, direccion, textos = socksTextos) {
+  dot.classList.toggle("off", estado !== "conectada" && estado !== "sin_conexion");
+  dot.classList.toggle("error", estado === "sin_conexion");
+  texto.textContent = (textos[estado] || textos.sin_probar) + (direccion && estado && estado !== "desactivada" ? " · " + direccion : "");
+}
+function renderSocksIndicador() {
+  const audit = auditById(currentAudit);
+  $("socks-indicador").hidden = !audit;
+  if (!audit) return;
+  const estado = !audit.socks_activo ? "desactivada" : socksDe === currentAudit && socksInfo ? socksInfo.estado : null;
+  pintarSocks($("socks-dot"), $("socks-estado"), estado, audit.socks);
+  $("socks-indicador").title = audit.socks_activo
+    ? "Verde: la puerta del túnel responde. No comprueba que se llegue a la red del cliente."
+    : "Esta ficha conecta desde este equipo, sin túnel.";
+}
+async function refreshSocks() {
+  const id = currentAudit;
+  // Sin la ficha en la lista todavía no se sabe si tiene túnel: se vuelve a pedir cuando llegue.
+  socksDe = auditById(id) ? id : null;
+  socksInfo = null;
+  if (auditById(id)?.socks_activo) {
+    try { socksInfo = await request(`/api/audits/${id}/socks-estado`); }
+    catch { socksInfo = {estado: "sin_conexion"}; }
+    if (id !== currentAudit) return;  // se cambió de ficha mientras tanto: ya se pidió la suya
+  }
+  renderSocksIndicador();
+}
+// Solo se sondea con la salida activada y la pestaña a la vista, y cada 10 s (no en cada sondeo del portal).
+setInterval(() => { if (!document.hidden && auditById(currentAudit)?.socks_activo) refreshSocks(); }, 10000);
+async function probarSocks() {
+  const button = $("audit-socks-test");
+  button.disabled = true;
+  pintarSocks($("audit-socks-dot"), $("audit-socks-estado"), null, "", socksPrueba);
+  $("audit-socks-estado").textContent = "Probando…";
+  try {
+    const info = await request("/api/socks-probar", {direccion: $("audit-socks-dir").value});
+    pintarSocks($("audit-socks-dot"), $("audit-socks-estado"), info.estado, info.direccion, socksPrueba);
+  } catch (error) {
+    pintarSocks($("audit-socks-dot"), $("audit-socks-estado"), "sin_conexion", "");
+    $("audit-socks-estado").textContent = error.message;
+  } finally { button.disabled = false; }
 }
 // --- Escaneos con Nmap de la ficha: lista con progreso y diálogo de lanzamiento ---
 const presetNames = {rapido: "Rápido", completo: "Completo", vpn: "Red difícil / VPN"};
@@ -101,14 +175,17 @@ function scanRow(scan) {
     : "";
   const open = scan.importacion && knownJobs.some(job => job.id === scan.importacion)
     ? `<button class="link-button" type="button" data-open="${scan.importacion}">Ver resultados</button>` : "";
+  // El Nmap que importó (un .xml, o un .zip si hubo varios trozos o perfiles).
+  const xml = scan.importacion && /^[a-f0-9]{32}$/.test(scan.id)
+    ? `<a class="link-button" href="/api/escaneos/${scan.id}/xml" download>Descargar Nmap</a>` : "";
   const stop = scan.estado === "deteniendo" ? '<button class="secondary danger" type="button" disabled>Deteniendo…</button>'
     : active ? `<button class="secondary danger" type="button" data-stop="${scan.id}">${scan.estado === "en_cola" ? "Cancelar" : "Detener"}</button>` : "";
   return `<li class="scan-row"><div>
-    <div class="scan-head"><strong>${escapeHtml(scan.presets.map(p => presetNames[p] || p).join(" + "))}</strong><span class="badge ${badgeClass(scan.estado)}">${scanLabels[scan.estado] || scan.estado}</span><span>${escapeHtml(dateText(scan.creada))}</span></div>
-    <p>${escapeHtml(scanRanges(scan))}${scan.capturar ? " · con captura al terminar" : ""}</p>
+    <div class="scan-head"><strong>${escapeHtml(scan.nombre || "Escaneo Nmap")}</strong><span class="badge ${badgeClass(scan.estado)}">${scanLabels[scan.estado] || scan.estado}</span><span>${escapeHtml(dateText(scan.creada))}</span></div>
+    <p>${escapeHtml(scan.presets.map(p => presetNames[p] || p).join(" + "))} · ${escapeHtml(scanRanges(scan))}${scan.capturar ? " · con captura al terminar" : ""}</p>
     ${detail ? `<p class="scan-progress">${escapeHtml(detail)}</p>` : ""}
     ${!active && scan.error ? `<p class="scan-error">${escapeHtml(scan.error)}</p>` : ""}
-  </div><div class="scan-actions">${open}${stop}</div></li>`;
+  </div><div class="scan-actions">${open}${xml}${stop}</div></li>`;
 }
 function renderScans() {
   $("scans-panel").hidden = !scanInfo.escaneos.length;
@@ -124,6 +201,36 @@ async function refreshScans(version = viewVersion) {
     scanInfo = info;
   } catch { return; }
   renderScans();
+}
+// -- consultas LDAP (logs para bofhound) --
+const noLdap = () => ({consultas: [], controladores: [], aviso_certificado: ""});
+let ldapInfo = noLdap();
+const ldapLabels = {en_cola: "En cola", en_curso: "Consultando", deteniendo: "Deteniendo", completa: "Completa", parcial: "Parcial", error: "Error", cancelada: "Cancelada", interrumpida: "Interrumpida"};
+function ldapRow(run) {
+  const meta = [run.origen === "importado" ? "Importada" : "Consulta",
+    run.dc ? escapeHtml(`${run.dc}${run.puerto ? ":" + run.puerto : ""}`) : "",
+    run.tls == null ? "" : run.tls ? "TLS" : "sin TLS", escapeHtml(run.usuario || ""), escapeHtml(run.filtro || ""),
+    run.total != null ? `${run.total} objetos` : ""].filter(Boolean).join(" · ");
+  return `<li class="scan-row"><div>
+    <div class="scan-head"><strong>${escapeHtml(run.nombre || "Consulta LDAP")}</strong><span class="badge ${badgeClass(run.estado)}">${ldapLabels[run.estado] || run.estado}</span><span>${escapeHtml(dateText(run.creada))}</span></div>
+    ${meta ? `<p>${meta}</p>` : ""}
+    ${run.error ? `<p class="scan-error">${escapeHtml(run.error)}</p>` : ""}
+  </div><div class="scan-actions"><a class="link-button" href="/api/ldap/${run.id}/log" download>Descargar log</a></div></li>`;
+}
+function renderLdap() {
+  $("ldap-panel").hidden = !ldapInfo.consultas.length;
+  const html = ldapInfo.consultas.map(ldapRow).join("");
+  if ($("ldap-list").innerHTML !== html) $("ldap-list").innerHTML = html;
+}
+async function refreshLdap(version = viewVersion) {
+  const audit = currentAudit;
+  if (!audit) { ldapInfo = noLdap(); renderLdap(); return; }
+  try {
+    const info = await request("/api/audits/" + audit + "/ldap");
+    if (audit !== currentAudit || version !== viewVersion) return;
+    ldapInfo = info;
+  } catch { return; }
+  renderLdap();
 }
 const scanChecked = (name) => [...document.querySelectorAll(`#scan-form input[name="${name}"]:checked`)].map(input => input.value);
 async function updateScanSummary() {
@@ -154,6 +261,10 @@ function openScan() {
     || '<p class="hint">Esta ficha no tiene rangos IPv4. Añádelos con «Editar ficha».</p>';
   document.querySelectorAll('#scan-form input[name="scan-preset"]').forEach(input => { input.checked = input.value === "rapido"; });
   $("scan-capture").checked = false;
+  llevarOpcionesCaptura($("scan-capture-options"));
+  $("capture-options").open = true;  // aquí solo aparecen al pedir captura: se enseñan ya desplegadas
+  $("scan-capture-options").hidden = $("scan-capture-options").disabled = true;  // desactivado: no se valida oculto
+  $("scan-name").value = "";
   $("scan-error").hidden = true;
   scanBlocked = !ranges.length ? "La ficha no tiene alcance IPv4 que escanear. Añade rangos con «Editar ficha»."
     : !scanInfo.nmap.ok ? scanInfo.nmap.error : "";
@@ -164,6 +275,7 @@ function openScan() {
 }
 function clearSelection() {
   scanInfo = noScans(); renderScans();
+  ldapInfo = noLdap(); renderLdap();
   ++viewVersion;
   currentId = ""; current = null; inventory = null;
   history.replaceState(null, "", location.pathname);
@@ -331,6 +443,11 @@ function render() {
   if (current.aviso) description += " " + current.aviso;
   $("run-title").textContent = title;
   $("run-description").textContent = description;
+  // Con qué motor de gowitness se captura (se elige en «Opciones de captura» al importar; por defecto, chromedp).
+  const motor = current.opciones?.driver, otroMotor = motor === "gorod" ? "chromedp" : "gorod";
+  $("run-engine").textContent = motor ? `Motor del navegador: ${motor}` + (current.opciones.reintentar
+    ? `. Lo que cargue sin imagen se reintenta con ${otroMotor}.` : ", sin reintento con el otro motor.") : "";
+  $("run-engine").hidden = !motor || !current.total;
   updateFilters();
   document.querySelectorAll("[data-tab]").forEach(button => button.setAttribute("aria-selected", String(button.dataset.tab === activeTab)));
   $("filters").hidden = activeTab === "logs" || activeTab === "priority" || activeTab === "vulns" || activeTab === "credentials" || activeTab === "discovery";
@@ -364,19 +481,14 @@ function render() {
   $("test-credentials").disabled = mutating || running || testing;
   $("test-credentials").textContent = testing ? (credProgress ? `Probando ${credProgress.hechos} de ${credProgress.total}…` : "Probando…")
     : prueba ? "Volver a probar" : "Probar credenciales";
-  $("test-credentials").title = running ? "Espera a que termine la captura" : "";
+  const bloqueos = auditById(currentAudit)?.bloqueos || {};
+  if (bloqueos.credenciales) $("test-credentials").disabled = true;
+  $("test-credentials").title = bloqueos.credenciales || (running ? "Espera a que termine la captura" : "");
+  $("credential-socks").textContent = bloqueos.credenciales || "";
+  $("credential-socks").hidden = !bloqueos.credenciales;
   $("stop-credentials").hidden = !testing;
   $("stop-credentials").disabled = mutating || prueba?.estado === "deteniendo";
   $("stop-credentials").textContent = prueba?.estado === "en_cola" ? "Cancelar prueba" : prueba?.estado === "deteniendo" ? "Parada solicitada…" : "Detener tras este servicio";
-  const disc = current.descubrimiento, discovering = activeStates.has(disc?.estado), discProgress = disc?.progreso;
-  $("discover-job").disabled = mutating || running || discovering;
-  $("discover-job").textContent = discovering ? (discProgress ? `Descubriendo ${discProgress.hechas} de ${discProgress.total}…` : "Descubriendo…")
-    : disc ? "Volver a descubrir" : "Descubrir";
-  $("discover-job").title = running ? "Espera a que termine la captura" : "";
-  $("discovery-mode").disabled = mutating || discovering;
-  $("stop-discovery").hidden = !discovering;
-  $("stop-discovery").disabled = mutating || disc?.estado === "deteniendo";
-  $("stop-discovery").textContent = disc?.estado === "en_cola" ? "Cancelar descubrimiento" : disc?.estado === "deteniendo" ? "Parada solicitada…" : "Detener";
   $("status-filter-label").hidden = activeTab === "inventory";
   $("service-filter-label").hidden = activeTab !== "inventory";
   $("search").placeholder = activeTab === "inventory" ? "IP, nombre, puerto o producto" : "IP, URL o título";
@@ -587,29 +699,137 @@ function renderVulns() {
     ${item.vulns.length ? `<ul class="vuln-lines">${item.vulns.map(vulnLine).join("")}</ul>` : ""}
   </li>`).join("") + "</ol>";
 }
+// Pestaña DNS de la ficha: sus rangos y lo descubierto, en tablas que pagina el portal. Los nombres vienen de
+// respuestas DNS: se pintan solo con textContent (nodo), nunca con innerHTML.
+let dnsData = null, dnsError = "", dnsAudit = "", dnsSeq = 0, dnsVersion = 0, dnsConsulta = {rp: 1, hp: 1}, dnsRangos = new Set(),
+  dnsRaiz = null, dnsEnviando = false;
+const dnsActivo = () => activeStates.has(dnsData?.descubrimiento?.estado);
+const dnsOcupado = () => dnsActivo() || dnsEnviando;
+async function dnsCargar() {
+  const audit = currentAudit, seq = ++dnsSeq;
+  if (audit !== dnsAudit) {
+    dnsAudit = audit; dnsData = null; dnsError = ""; dnsConsulta = {rp: 1, hp: 1}; dnsRangos = new Set(); dnsRaiz = null;
+    $("dns-server").value = "";  // el servidor de otra ficha no vale aquí: se propone el de esta
+  }
+  try {
+    const data = await request(`/api/audits/${audit}/dns?${new URLSearchParams(dnsConsulta)}`);
+    if (seq !== dnsSeq || audit !== currentAudit) return;
+    dnsData = data; dnsError = "";
+  } catch (error) {
+    if (seq !== dnsSeq || audit !== currentAudit) return;
+    dnsError = error.message;
+  }
+  dnsVersion++;
+  if (activeTab === "discovery" && current) renderResults();
+}
+async function dnsPedir(ruta, cuerpo) {
+  // Lanzar o detener: la respuesta solo trae el estado; la vista entera se vuelve a pedir con la página que se ve.
+  if (dnsEnviando) return;
+  dnsEnviando = true; notice(""); renderResults();
+  try { await request(`/api/audits/${currentAudit}/${ruta}`, cuerpo); }
+  catch (error) { notice(error.message); }
+  finally { dnsEnviando = false; await dnsCargar(); }
+}
+function dnsLanzarRangos(todos) {
+  // Servidor DNS (solo nombres), por TCP y la espera entre consultas. El portal lo vuelve a comprobar todo.
+  const modo = $("discovery-mode").value, servidor = $("dns-server").value.trim(), tcp = $("dns-tcp").checked;
+  const espera = Number($("dns-espera").value || 0);
+  if (!Number.isFinite(espera) || espera < 0 || espera > 10) {
+    notice("La espera entre consultas va de 0 a 10 segundos."); $("dns-espera").focus(); return;
+  }
+  if (modo === "nombres" && tcp && !servidor) {
+    notice("Por TCP hace falta un servidor DNS: el resolvedor de este equipo no sirve."); $("dns-server").focus(); return;
+  }
+  dnsPedir("dns", {modo, rangos: todos ? [] : [...dnsRangos], tcp, ...(espera > 0 ? {espera} : {}),
+    ...(modo === "nombres" && servidor ? {servidor} : {})});
+}
+function tabla(cabeceras, filas) {
+  return nodo("div", {class: "table-wrap"}, nodo("table", {},
+    nodo("thead", {}, nodo("tr", {}, cabeceras.map(texto => nodo("th", {text: texto})))), nodo("tbody", {}, filas)));
+}
+function paginador(datos, clave, etiqueta) {
+  const ir = (pagina) => { dnsConsulta[clave] = pagina; dnsCargar(); };
+  const anterior = nodo("button", {class: "secondary", type: "button", text: "Anterior", "aria-label": `${etiqueta}: página anterior`});
+  const siguiente = nodo("button", {class: "secondary", type: "button", text: "Siguiente", "aria-label": `${etiqueta}: página siguiente`});
+  anterior.disabled = datos.pagina <= 1; siguiente.disabled = datos.pagina >= datos.paginas;
+  anterior.addEventListener("click", () => ir(datos.pagina - 1));
+  siguiente.addEventListener("click", () => ir(datos.pagina + 1));
+  return nodo("div", {class: "paginador"}, nodo("span", {text: `Página ${datos.pagina} de ${datos.paginas} · ${datos.total.toLocaleString("es-ES")} en total`}), anterior, siguiente);
+}
+function dnsTablaRangos(datos, ocupado) {
+  const filas = datos.filas.map(fila => {
+    const casilla = nodo("input", {type: "checkbox", "aria-label": `Marcar ${fila.cidr}`});
+    casilla.checked = dnsRangos.has(fila.cidr); casilla.disabled = ocupado;
+    // Marcar solo cambia el recuento de los botones: la tabla no se repinta y el foco se queda.
+    casilla.addEventListener("change", () => { if (casilla.checked) dnsRangos.add(fila.cidr); else dnsRangos.delete(fila.cidr); dnsBotones(); });
+    const numero = (valor) => nodo("td", {class: "numero", text: valor.toLocaleString("es-ES")});
+    return nodo("tr", {}, nodo("td", {class: "celda-casilla"}, casilla), nodo("td", {}, nodo("code", {text: fila.cidr})),
+      nodo("td", {text: cortar(fila.motivo) || "—"}), numero(fila.direcciones), numero(fila.activos), numero(fila.con_nombre));
+  });
+  if (!filas.length) return nodo("div", {class: "empty-results", text: "La ficha no tiene rangos autorizados. Edítala para añadirlos."});
+  return nodo("div", {}, tabla(["", "Rango", "Motivo", "Direcciones", "Activos", "Con nombre"], filas),
+    datos.paginas > 1 ? paginador(datos, "rp", "Rangos") : null);
+}
+function dnsTablaResultados(datos) {
+  if (!datos.total) return nodo("div", {class: "empty-results", text: "Todavía no hay nombres ni servidores DNS de las IP en alcance."});
+  const filas = datos.filas.map(item => nodo("tr", {}, nodo("td", {}, nodo("code", {text: item.ip})),
+    nodo("td", {text: item.modo === "nombres" ? "Nombre (DNS inverso)" : "Servidor DNS"}),
+    nodo("td", {text: cortar(item.modo === "nombres" ? item.nombre : item.detalle, 253)})));
+  return nodo("div", {}, tabla(["IP", "Qué", "Respuesta"], filas), datos.paginas > 1 ? paginador(datos, "hp", "Encontrado") : null);
+}
+function dnsEstadoTexto(disc) {
+  if (!disc) return "Todavía no se ha lanzado ningún descubrimiento DNS en esta ficha.";
+  const nombre = cortar(disc.nombre, 80);
+  if (disc.estado === "en_cola") return `${nombre}: en cola, empezará cuando termine el trabajo anterior.`;
+  if (disc.estado === "deteniendo") return `${nombre}: deteniendo, no se hacen más consultas.`;
+  if (disc.estado === "en_curso") return `${nombre}: consultando` + (disc.progreso ? ` ${disc.progreso.hechas} de ${disc.progreso.total}` : "") + ". Puedes seguir usando el portal.";
+  if (disc.estado === "completa") return `${nombre}: completado, ${disc.encontrados} resultado(s).`;
+  return `${nombre}: ${labels[disc.estado] || disc.estado}. ${cortar(disc.error, 200)}`;
+}
 function renderDiscovery() {
-  // Lo que anuncia el equipo (nombre, detalle del servidor DNS) puede venir influido por él: todo pasa por escapeHtml.
-  const disc = current.descubrimiento, items = current.descubrimiento_resultados || [];
   $("more").hidden = true;
-  $("result-count").textContent = items.length ? `${items.length} resultado(s)` : "";
-  const key = JSON.stringify(["discovery", currentId, disc, items]);
-  if (key === renderKey) return;
-  renderKey = key;
-  let message = "";
-  if (!disc) message = "Esta ejecución no se ha descubierto todavía. Elige un modo y pulsa «Descubrir» para preguntar por los nombres o los servidores DNS de las IP en alcance.";
-  else if (disc.estado === "en_cola") message = "El descubrimiento empezará cuando termine el trabajo anterior.";
-  else if (disc.estado === "deteniendo") message = "Deteniendo: no se consultan más direcciones.";
-  else if (disc.estado === "en_curso") message = "Consultando las IP en alcance" +
-    (disc.progreso ? ` (${disc.progreso.hechas} de ${disc.progreso.total})` : "") + ". Puedes seguir usando el portal.";
-  else if (disc.estado !== "completa") message = (labels[disc.estado] || disc.estado) + ": " + (disc.error || "el descubrimiento no terminó.");
-  else if (!items.length) message = "No se encontró ningún nombre ni servidor DNS en las IP en alcance.";
-  if (message && !items.length) { $("results").innerHTML = `<div class="empty-results">${escapeHtml(message)}</div>`; return; }
-  const previous = message ? `<div class="notice">${escapeHtml(message + " Se muestra el último descubrimiento completo.")}</div>` : "";
-  $("results").innerHTML = previous + '<ol class="priority-list">' + items.map((item, index) => `<li>
-    <span class="priority-rank">${index + 1}</span>
-    <div class="priority-head"><span class="priority-ip">${escapeHtml(item.ip)}</span><span class="priority-role">${item.modo === "nombres" ? "Nombre (DNS inverso)" : "Servidor DNS"}</span></div>
-    <p class="priority-reason">${item.modo === "nombres" ? escapeHtml(item.nombre) : escapeHtml(item.detalle)}</p>
-  </li>`).join("") + "</ol>";
+  if (!dnsData || dnsAudit !== currentAudit) {
+    $("result-count").textContent = "";
+    $("results").innerHTML = `<div class="empty-results">${escapeHtml(dnsError || "Cargando…")}</div>`;
+    $("stop-discovery").hidden = true; $("dns-estado").textContent = "";
+    dnsRaiz = null; renderKey = "";
+    return;
+  }
+  const disc = dnsData.descubrimiento, activo = dnsActivo(), ocupado = dnsOcupado();
+  $("dns-estado").textContent = dnsEstadoTexto(disc) + (dnsError ? ` No se pudo actualizar: ${dnsError}` : "");
+  $("stop-discovery").hidden = !activo;
+  $("stop-discovery").textContent = disc?.estado === "en_cola" ? "Cancelar" : disc?.estado === "deteniendo" ? "Parada solicitada…" : "Detener";
+  $("stop-discovery").disabled = dnsEnviando || disc?.estado === "deteniendo";
+  const servidor = $("dns-server");
+  if (!servidor.value && dnsData.servidor_sugerido && document.activeElement !== servidor) servidor.value = dnsData.servidor_sugerido;
+  for (const id of ["discovery-mode", "dns-server", "dns-tcp", "dns-espera"]) $(id).disabled = activo;
+  $("discovery-server-field").hidden = $("discovery-mode").value !== "nombres";
+  $("result-count").textContent = `${dnsData.rangos.total} rango(s) / ${dnsData.resultados.total} resultado(s)`;
+  const nueva = !dnsRaiz || !$("results").contains(dnsRaiz);
+  const key = `dns|${currentAudit}|${dnsVersion}|${dnsEnviando}`;
+  // Las tablas solo se repintan si cambian los datos.
+  if (nueva || key !== renderKey) {
+    renderKey = key;
+    const boton = (clase, todos, datos) => { const b = nodo("button", {class: clase, type: "button", ...datos}); b.addEventListener("click", () => dnsLanzarRangos(todos)); return b; };
+    dnsRaiz = nodo("div", {class: "dns-vista"},
+      nodo("section", {}, nodo("h3", {text: "Rangos de la ficha"}),
+        nodo("div", {class: "dns-acciones"}, boton("secondary", false, {"data-dns-marcados": ""}), boton("primary", true, {"data-dns-todos": ""})),
+        dnsTablaRangos(dnsData.rangos, ocupado)),
+      nodo("section", {}, nodo("h3", {text: "Encontrado"}), dnsTablaResultados(dnsData.resultados)));
+    $("results").replaceChildren(dnsRaiz);
+  }
+  dnsBotones();
+}
+function dnsBotones() {
+  // Con la salida por túnel no se lanza: el texto llega del portal, que además lo rechaza.
+  const bloqueo = auditById(currentAudit)?.bloqueos?.dns || "";
+  $("discovery-socks").textContent = bloqueo;
+  $("discovery-socks").hidden = !bloqueo;
+  if (!dnsRaiz || !dnsData) return;
+  const ocupado = dnsOcupado() || Boolean(bloqueo);
+  const marcar = (selector, texto, deshabilitado) => { const b = dnsRaiz.querySelector(selector); b.textContent = texto; b.disabled = deshabilitado; };
+  marcar("[data-dns-marcados]", `Lanzar en los marcados (${dnsRangos.size})`, ocupado || !dnsRangos.size);
+  marcar("[data-dns-todos]", "Lanzar en todos", ocupado || !dnsData.rangos.total);
 }
 const ORIGEN_LABEL = {gowitness: "gowitness", ia: "IA", nmap: "Nmap"};
 function versionTags(ip, puerto) {
@@ -643,7 +863,7 @@ function renderResults() {
   }
   if (activeTab === "targets") {
     $("results").innerHTML = '<div class="table-wrap"><table><thead><tr><th>IP / Puerto</th><th>Protocolo</th><th>Rango</th><th>Subred</th><th>Estado</th><th>HTTP</th></tr></thead><tbody>' +
-    visible.map(row => `<tr><td>${escapeHtml(row.ip)}:${row.puerto}</td><td>${row.url.startsWith("https:") ? "HTTPS" : "HTTP"}</td><td>${escapeHtml(rangeText(row.range))}</td><td>${escapeHtml(row.subnet)}</td><td><span class="badge ${badgeClass(row.estado)}">${labels[row.estado] || row.estado}</span> ${cutBadge(row.bloqueos)}</td><td>${row.codigo || "—"}</td></tr>`).join("") + "</tbody></table></div>";
+    visible.map(row => `<tr><td>${escapeHtml(row.ip)}:${row.puerto}</td><td>${row.url.startsWith("https:") ? "HTTPS" : "HTTP"}</td><td>${escapeHtml(rangeText(row.range))}</td><td>${escapeHtml(row.subnet)}</td><td><span class="badge ${badgeClass(estadoFila(row))}">${labels[estadoFila(row)] || row.estado}</span> ${cutBadge(row.bloqueos)}</td><td>${row.codigo || "—"}</td></tr>`).join("") + "</tbody></table></div>";
     return;
   }
   const grouped = new Map();
@@ -654,8 +874,8 @@ function renderResults() {
   }
   $("results").innerHTML = [...grouped.values()].map(items => `<section class="network-section"><header class="network-heading"><div><h3>Subred <span>${escapeHtml(items[0].subnet)}</span></h3><p>${items[0].range === "fuera_de_rango" ? "Sin rango asignado" : "Rango " + escapeHtml(items[0].range)}</p>${subnetCutsLine(items[0].subnetCuts)}</div>${networkActions(items)}</header><div class="card-grid">${items.map(row => `<article class="capture-card">
     <div class="card-top"><strong>${escapeHtml(row.ip)}</strong><span class="protocol">${row.url.startsWith("https:") ? "HTTPS" : "HTTP"} :${row.puerto}</span></div>
-    ${row.imagen ? `<button class="shot-button" data-image="${row.key}" aria-label="Ampliar captura de ${escapeHtml(row.ip)} puerto ${row.puerto}"><img src="${row.imagen}" alt="Captura de ${escapeHtml(row.url)}" loading="lazy"><span class="shot-hint">Ampliar captura</span></button>` : `<div class="shot-placeholder"><span>${labels[row.estado] || row.estado}</span>${row.error ? `<p class="capture-error">${escapeHtml(row.error)}</p>` : ""}</div>`}
-    <div class="card-info"><p class="card-title" title="${escapeHtml(row.titulo)}">${escapeHtml(row.titulo || (row.imagen ? "Página sin título" : row.estado === "sin_captura" ? "No se pudo obtener la imagen" : "Pendiente de captura"))}</p><div class="card-bottom"><p class="card-url">${escapeHtml(row.url)}</p>${row.codigo ? `<span class="response-code">HTTP ${row.codigo}</span>` : ""}</div>${cutNotes(row.bloqueos)}${versionTags(row.ip, row.puerto)}</div>
+    ${row.imagen ? `<button class="shot-button" data-image="${row.key}" aria-label="Ampliar captura de ${escapeHtml(row.ip)} puerto ${row.puerto}"><img src="${row.imagen}" alt="Captura de ${escapeHtml(row.url)}" loading="lazy"><span class="shot-hint">Ampliar captura</span></button>` : `<div class="shot-placeholder"><span>${labels[estadoFila(row)] || row.estado}</span>${row.error ? `<p class="capture-error">${escapeHtml(row.error)}</p>` : ""}</div>`}
+    <div class="card-info"><p class="card-title" title="${escapeHtml(row.titulo)}">${escapeHtml(row.titulo || (row.imagen ? "Página sin título" : row.sin_pagina ? "Respondió con un error HTTP y sin página" : row.estado === "sin_captura" ? "No se pudo obtener la imagen" : "Pendiente de captura"))}</p><div class="card-bottom"><p class="card-url">${escapeHtml(row.url)}</p>${row.codigo ? `<span class="response-code">HTTP ${row.codigo}</span>` : ""}</div>${cutNotes(row.bloqueos)}${versionTags(row.ip, row.puerto)}</div>
     </article>`).join("")}</div></section>`).join("");
 }
 function renderInventory() {
@@ -715,6 +935,7 @@ async function poll() {
     firstPoll = false;
     renderAudits();
     await refreshScans(version);
+    await refreshLdap(version);
     const jobs = allJobs.filter(job => job.auditoria === currentAudit);
     updateJobs(jobs);
     if (currentId && !jobs.some(job => job.id === currentId)) {
@@ -733,6 +954,8 @@ async function poll() {
       const detail = await request("/api/jobs/" + id);
       if (id === currentId && version === viewVersion && !mutating) {
         current = detail; render();
+        // El avance y el final de un descubrimiento DNS se ven sin recargar.
+        if (activeTab === "discovery" && (dnsActivo() || dnsAudit !== currentAudit)) await dnsCargar();
         if (activeTab === "logs") await loadLogs();
       }
     }
@@ -758,6 +981,19 @@ function scopeSummary(audit) {
     (audit.excluir.length ? `<p>Excluidos (${audit.excluir.length})</p>${list(audit.excluir)}` : "") +
     '<button type="button" class="link-button" data-edit-audit>Editar ficha</button>';
 }
+// «Opciones de captura»: un solo bloque, el mismo al importar y al escanear con captura; se mueve al diálogo que se abre.
+const opcionesCaptura = () => ({hilos:Number($("threads").value),timeout:Number($("timeout").value),delay:Number($("delay").value),formato:$("format").value,
+  puertos:$("ports").value,por_servicio:$("by-service").checked,pagina_completa:$("fullpage").checked,driver:$("driver").value,
+  reintentar:$("retry").checked,barra_url:$("opt-url-bar").checked});
+function llevarOpcionesCaptura(destino) {
+  destino.append($("capture-options"));
+  // Vuelven a sus valores por defecto (los del HTML) cada vez que se abre un diálogo.
+  $("capture-options").querySelectorAll("input, select").forEach(campo => {
+    if (campo.type === "checkbox") campo.checked = campo.defaultChecked;
+    else if (campo.tagName === "SELECT") campo.value = [...campo.options].find(o => o.defaultSelected)?.value ?? campo.options[0].value;
+    else campo.value = campo.defaultValue;
+  });
+}
 function openUpload() {
   const audit = auditById(currentAudit);
   if (!audit) {
@@ -765,6 +1001,8 @@ function openUpload() {
     openAudit(null, "Antes de subir un Nmap, crea la ficha del cliente con sus rangos autorizados.");
     return;
   }
+  llevarOpcionesCaptura($("upload-capture-options"));
+  $("capture-options").open = false;
   $("upload-form").reset();
   files = [];
   fileList();
@@ -776,10 +1014,18 @@ function openUpload() {
 function openAudit(audit, message = "") {
   editingAudit = audit;
   $("audit-title").textContent = audit ? "Editar ficha de cliente" : "Nueva ficha de cliente";
+  // Al crear no hay capturas que recalcular: el pie dice qué hará este alcance.
+  $("audit-footer").textContent = audit ? "Las capturas ya lanzadas no cambian; las preparadas se recalculan con el alcance nuevo."
+    : "Lo que importes o escanees en esta ficha usará este alcance; podrás cambiarlo con «Editar ficha».";
   $("audit-name").value = audit?.nombre || "";
   $("audit-include").value = audit ? scopeLines(audit.incluir) : "";
   $("audit-exclude").value = audit ? scopeLines(audit.excluir) : "";
   $("audit-include-file").value = "";
+  $("detect-vpn").hidden = true;
+  $("detect-vpn-list").replaceChildren();
+  $("audit-socks-dir").value = audit?.socks || "";
+  $("audit-socks-on").checked = Boolean(audit?.socks_activo);
+  pintarSocks($("audit-socks-dot"), $("audit-socks-estado"), null, "", socksPrueba);
   $("audit-error").textContent = message;
   $("audit-error").hidden = !message;
   $("audit-dialog").showModal();
@@ -832,6 +1078,7 @@ $("catalog-form").addEventListener("submit", async event => {
   } catch (error) { $("catalog-error").hidden = false; $("catalog-error").textContent = error.message; }
   finally { button.disabled = false; }
 });
+$("audit-socks-test").addEventListener("click", probarSocks);
 $("audit-include-file").addEventListener("change", async (event) => {
   try { const file = event.target.files[0]; if (file) { if (file.size > 256000) throw new Error("El fichero de rangos es demasiado grande"); $("audit-include").value = await file.text(); } }
   catch (error) { $("audit-error").hidden = false; $("audit-error").textContent = error.message; }
@@ -844,7 +1091,23 @@ $("audit-form").addEventListener("submit", async event => {
   try {
     const body = {nombre: $("audit-name").value, incluir: $("audit-include").value, excluir: $("audit-exclude").value};
     // La ficha puede llegar guardada y con un aviso: alguna captura en marcha no recibió el alcance nuevo.
-    const {aviso, ...saved} = await request(editingAudit ? "/api/audits/" + editingAudit.id : "/api/audits", body);
+    let {aviso, ...saved} = await request(editingAudit ? "/api/audits/" + editingAudit.id : "/api/audits", body);
+    // La salida por túnel va aparte y solo si cambió; su aviso nombra las capturas en marcha que siguen como empezaron.
+    const salida = {direccion: $("audit-socks-dir").value.trim(), activo: $("audit-socks-on").checked};
+    if (salida.direccion !== (saved.socks || "") || salida.activo !== Boolean(saved.socks_activo)) {
+      try {
+        const {aviso: avisoSocks, ...conSalida} = await request(`/api/audits/${saved.id}/socks`, salida);
+        saved = conSalida;
+        aviso = [aviso, avisoSocks].filter(Boolean).join(" ");
+        socksDe = null;  // el indicador se vuelve a pedir con la salida nueva
+      } catch (error) {
+        // La ficha ya existe: volver a guardar la edita, no crea otra.
+        audits = [saved, ...audits.filter(audit => audit.id !== saved.id)];
+        editingAudit = saved;
+        setAudit(saved.id); renderAudits();
+        throw new Error("La ficha se guardó, pero la salida por túnel no: " + error.message);
+      }
+    }
     audits = [saved, ...audits.filter(audit => audit.id !== saved.id)];
     const switched = saved.id !== currentAudit;
     setAudit(saved.id);
@@ -870,7 +1133,7 @@ $("upload-form").addEventListener("submit", async event => {
     if (!files.length || files.length > 20) throw new Error("Selecciona entre 1 y 20 archivos de nmap.");
     if (files.some(f => f.size > 10 * 1024 * 1024) || files.reduce((s,f)=>s+f.size,0) > 24 * 1024 * 1024) throw new Error("Máximo 10 MB por archivo y 24 MB en total.");
     const payload = {nombre:$("job-name").value,auditoria:currentAudit,archivos:await Promise.all(files.map(async file => ({nombre:file.name,contenido:await file.text()}))),
-      opciones:{hilos:Number($("threads").value),timeout:Number($("timeout").value),delay:Number($("delay").value),formato:$("format").value,puertos:$("ports").value,por_servicio:$("by-service").checked,pagina_completa:$("fullpage").checked,driver:$("driver").value,reintentar:$("retry").checked,barra_url:$("opt-url-bar").checked}};
+      opciones:opcionesCaptura()};
     const result = await request("/api/jobs", payload);
     $("upload-dialog").close();
     notice("");
@@ -880,7 +1143,7 @@ $("upload-form").addEventListener("submit", async event => {
 });
 $("jobs").addEventListener("click", event => { const button = event.target.closest("[data-id]"); if (button) selectJob(button.dataset.id).catch(error => notice(error.message)); });
 for (const id of ["range-filter","subnet-filter","status-filter","service-filter","hide-empty","search"]) $(id).addEventListener(id === "search" ? "input" : "change", () => { shown=60; updateFilters(); renderResults(); });
-document.querySelectorAll("[data-tab]").forEach(button => button.addEventListener("click", () => { activeTab=button.dataset.tab; shown=60; render(); if (activeTab === "logs") loadLogs().catch(error=>notice(error.message)); if (activeTab === "priority") loadModels(); }));
+document.querySelectorAll("[data-tab]").forEach(button => button.addEventListener("click", () => { activeTab=button.dataset.tab; shown=60; render(); if (activeTab === "logs") loadLogs().catch(error=>notice(error.message)); if (activeTab === "priority") loadModels(); if (activeTab === "discovery") dnsCargar(); }));
 $("more").addEventListener("click", () => { shown += 60; renderResults(); });
 async function action(type, body = {}) {
   if (mutating) return;
@@ -924,23 +1187,47 @@ $("test-credentials").addEventListener("click", () => {
 $("stop-credentials").addEventListener("click", () => action("detener-credenciales"));
 $("cross-vulns").addEventListener("click", () => action("cruzar-vulnerabilidades"));
 $("stop-vulns").addEventListener("click", () => action("detener-vulnerabilidades"));
-$("discover-job").addEventListener("click", () => action("descubrir", {modo: $("discovery-mode").value}));
-$("stop-discovery").addEventListener("click", () => action("detener-descubrimiento"));
+$("discovery-mode").addEventListener("change", () => { $("discovery-server-field").hidden = $("discovery-mode").value !== "nombres"; });
+$("stop-discovery").addEventListener("click", () => dnsPedir("dns-detener", {}));
 async function detectNetworks(fill) {
-  // Lee las interfaces del equipo (solo sugiere); el alcance lo revisa y edita el usuario.
+  // Lee las interfaces, las rutas de VPN y Tailscale del equipo (solo sugiere); el alcance lo revisa el usuario.
+  $("detect-vpn").hidden = true;          // la lista de un clic anterior no sobrevive a uno que no encuentra nada
   try {
     const data = await request("/api/redes");
-    if (!data.redes.length) { notice("No se detectaron redes en este equipo; escríbelas a mano."); return; }
-    fill(data.redes);
+    if (!data.redes.length && !data.vpn.length) { notice("No se detectaron redes en este equipo; escríbelas a mano."); return; }
+    fill(data.redes, data.vpn);
   } catch (error) { notice("No se pudieron detectar las redes: " + error.message); }
 }
-$("detect-networks").addEventListener("click", () => detectNetworks(redes => {
-  // Añade las que falten a los rangos autorizados, sin pisar lo escrito.
-  const actuales = $("audit-include").value.split("\n").map(s => s.trim()).filter(Boolean);
-  $("audit-include").value = [...new Set([...actuales, ...redes])].join("\n");
+// Cómo llega cada línea de «Detectadas por VPN» y por qué no se añadió, si no se añadió. Todo es texto
+// (el portal ya recorta los campos; `cortar` quita además los caracteres de control).
+const vpnOrigen = (e) => e.tipo === "ruta" ? "ruta por " + cortar(e.nombre)
+  : e.tipo === "subred" ? "subred de Tailscale, vía " + cortar(e.nombre) : "Tailscale" + (e.so ? " · " + cortar(e.so) : "");
+const vpnEstado = (e) => e.propuesta ? "añadida"
+  : [e.ajena && "de " + (cortar(e.dueno) || "otro usuario"), !e.en_linea && "sin conexión", "no añadida"].filter(Boolean).join(" · ");
+const vpnMotivo = (e) => (e.tipo === "ruta" ? "VPN: " : "Tailscale: ") + cortar(e.nombre);
+const valorDeLinea = (linea) => linea.split("#")[0].trim();
+$("detect-networks").addEventListener("click", () => detectNetworks((redes, vpn) => {
+  // Añade lo propio que falte a los rangos autorizados, sin pisar lo escrito; lo de VPN, con su origen tras «#».
+  const lineas = $("audit-include").value.split("\n").map(s => s.trim()).filter(Boolean);
+  const valores = new Set(lineas.map(valorDeLinea));
+  const deVpn = scopeLines(vpn.filter(e => e.propuesta).map(e => ({cidr: e.red, motivo: vpnMotivo(e)}))).split("\n");
+  for (const linea of [...redes, ...deVpn].filter(Boolean)) {
+    if (!valores.has(valorDeLinea(linea))) { valores.add(valorDeLinea(linea)); lineas.push(linea); }
+  }
+  $("audit-include").value = lineas.join("\n");
+  $("detect-vpn-list").replaceChildren(...vpn.map(e => nodo("li", {},
+    nodo("code", {text: e.red}), e.tipo === "maquina" ? " " + cortar(e.nombre) : null,
+    nodo("small", {text: vpnOrigen(e) + " · " + vpnEstado(e)}))));
+  $("detect-vpn").hidden = !vpn.length;
 }));
-$("detect-networks-scope").addEventListener("click", () => detectNetworks(redes =>
-  notice("Redes de este equipo: " + redes.join(", ") + ". Añádelas al alcance de la ficha para descubrir en ellas.")));
+$("detect-networks-scope").addEventListener("click", () => detectNetworks((redes, vpn) => {
+  const propuestas = vpn.filter(e => e.propuesta);
+  const partes = [];
+  if (redes.length) partes.push("Redes de este equipo: " + redes.join(", ") + ".");
+  if (propuestas.length) partes.push("Por VPN: " + propuestas.map(e => e.red + " (" + vpnMotivo(e) + ")").join(", ") + ".");
+  if (vpn.length > propuestas.length) partes.push(`Por VPN, ${vpn.length - propuestas.length} más de otros usuarios o sin conexión, que no se proponen.`);
+  notice(partes.join(" ") + " Añade las que toquen al alcance de la ficha para descubrir en ellas.");
+}));
 $("export-hosts").addEventListener("click", () => exportHosts(false));
 $("export-web").addEventListener("click", () => exportHosts(true));
 $("cancel-job").addEventListener("click", () => action("cancel"));
@@ -1005,14 +1292,21 @@ $("results").addEventListener("click", event => {
 $("close-image").addEventListener("click", () => $("image-dialog").close());
 $("scan-audit").addEventListener("click", openScan);
 document.querySelector(".close-scan").addEventListener("click", () => $("scan-dialog").close());
-$("scan-form").addEventListener("change", updateScanSummary);
+$("scan-form").addEventListener("change", event => {
+  // Las opciones de captura no cambian lo que se escanea: no hace falta recalcular el resumen.
+  if (event.target.closest("#capture-options")) return;
+  $("scan-capture-options").hidden = $("scan-capture-options").disabled = !$("scan-capture").checked;
+  updateScanSummary();
+});
 $("scan-form").addEventListener("submit", async event => {
   event.preventDefault();
   const launch = $("launch-scan");
   launch.disabled = true;
   $("scan-error").hidden = true;
   try {
-    await request(`/api/audits/${currentAudit}/escanear`, {rangos: scanChecked("scan-range"), presets: scanChecked("scan-preset"), capturar: $("scan-capture").checked});
+    const capturar = $("scan-capture").checked;
+    await request(`/api/audits/${currentAudit}/escanear`, {rangos: scanChecked("scan-range"), presets: scanChecked("scan-preset"), capturar,
+      nombre: $("scan-name").value, ...(capturar ? {captura: opcionesCaptura()} : {})});
     $("scan-dialog").close();
     await refreshScans();
   } catch (error) {
@@ -1029,6 +1323,156 @@ $("scan-list").addEventListener("click", async event => {
   try { await request("/api/escaneos/" + stop.dataset.stop + "/detener", {}); }
   catch (error) { notice(error.message); }
   await refreshScans();
+});
+$("ldap-open-import").addEventListener("click", () => {
+  $("ldap-query-dialog").close();
+  $("ldap-import-error").hidden = true;
+  $("ldap-import-form").reset();
+  $("ldap-import-dialog").showModal();
+});
+document.querySelector(".close-ldap-import").addEventListener("click", () => $("ldap-import-dialog").close());
+$("ldap-import-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const launch = $("launch-ldap-import"), file = $("ldap-import-file").files[0];
+  $("ldap-import-error").hidden = true;
+  if (!file) return;
+  launch.disabled = true;
+  try {
+    const contenido = await file.text();
+    await request(`/api/audits/${currentAudit}/ldap-importar`, {nombre: file.name, contenido});
+    $("ldap-import-dialog").close();
+    $("ldap-import-form").reset();
+    await refreshLdap();
+  } catch (error) {
+    $("ldap-import-error").textContent = error.message;
+    $("ldap-import-error").hidden = false;
+  } finally { launch.disabled = false; }
+});
+
+// -- Consulta LDAP (interactiva: resultados en pantalla + log guardado en la ficha) --
+let ldapLibrary = null;
+
+function ldapAttrTokens(raw) { return (raw || "").split(/[\s,]+/).filter(Boolean); }
+
+// true si los atributos son una lista concreta (no vacía, sin «*») que NO incluye objectClass: se ha quitado a mano.
+function ldapAttrsOmitObjectClass(raw) {
+  const toks = ldapAttrTokens(raw);
+  if (!toks.length || toks.some(t => t === "*")) return false;   // vacío o «*» ya devuelven objectClass
+  return !toks.some(t => t.toLowerCase() === "objectclass");
+}
+
+// objectClass añadido si la lista es concreta y no lo tenía; vacío o «*» se dejan igual. El log es para
+// bofhound y sin objectClass los objetos salen como «Unknown Objects».
+function ldapAttrsWithObjectClass(raw) {
+  if (!ldapAttrsOmitObjectClass(raw)) return raw;
+  const limpio = (raw || "").trim();
+  return limpio ? limpio + ", objectClass" : "objectClass";
+}
+
+async function loadLdapLibrary() {
+  if (ldapLibrary) return ldapLibrary;
+  const data = await request("/api/ldap-biblioteca");
+  ldapLibrary = data.biblioteca || [];
+  const groups = {};
+  ldapLibrary.forEach((e, i) => { (groups[e.seccion] = groups[e.seccion] || []).push([i, e.titulo]); });
+  let html = '<option value="">— Elige una consulta para empezar —</option>';
+  for (const [sec, items] of Object.entries(groups)) {
+    html += `<optgroup label="${escapeHtml(sec)}">` +
+      items.map(([i, t]) => `<option value="${i}">${escapeHtml(t)}</option>`).join("") + "</optgroup>";
+  }
+  $("ldap-query-lib").innerHTML = html;
+  return ldapLibrary;
+}
+
+const LDAP_AVISO_TLS = "No se verifica el certificado del DC: con un LDAPS sin verificar, quien esté en medio " +
+  "podría leer la contraseña del bind. Úsalo solo en redes de confianza.";
+const LDAP_AVISO_PLANO = "Sin TLS, el usuario y la contraseña viajan sin cifrar. Una VPN solo los protege dentro " +
+  "del túnel, no desde su salida hasta el DC.";
+function ldapTlsNotice() {
+  $("ldap-query-notice").textContent = $("ldap-query-tls").checked ? LDAP_AVISO_TLS : LDAP_AVISO_PLANO;
+}
+
+function openLdapQuery() {
+  if (!currentAudit) return;
+  $("ldap-dc-list").innerHTML = (ldapInfo.controladores || []).map(ip => `<option value="${escapeHtml(ip)}">`).join("");
+  $("ldap-query-dc").value = ldapInfo.controladores?.[0] || "";
+  $("ldap-query-user").value = ""; $("ldap-query-pass").value = "";
+  $("ldap-query-filter").value = "(objectClass=*)"; $("ldap-query-attrs").value = ""; $("ldap-query-base").value = "";
+  $("ldap-query-scope").value = "2"; $("ldap-query-lib").value = "";
+  $("ldap-query-port").value = "636"; $("ldap-query-tls").checked = true; ldapTlsNotice();
+  $("ldap-query-note").hidden = true; $("ldap-query-error").hidden = true;
+  $("ldap-query-results").hidden = true;
+  $("ldap-query-sent").textContent = ""; $("ldap-query-sent").className = "badge";
+  loadLdapLibrary().catch(() => {});   // si falla, los campos siguen editables a mano
+  $("ldap-query-dialog").showModal();
+}
+
+$("ldap-query-lib").addEventListener("change", event => {
+  const e = ldapLibrary && ldapLibrary[event.target.value];
+  if (!e) return;
+  $("ldap-query-filter").value = e.filtro;
+  // Las plantillas CRTO llegan verbatim; muchas no listan objectClass. Se añade para que bofhound lo reciba.
+  $("ldap-query-attrs").value = ldapAttrsWithObjectClass((e.atributos || []).join(", "));
+  $("ldap-query-scope").value = String(e.scope == null ? 2 : e.scope);
+  $("ldap-query-base").value = e.base || "";
+  const note = $("ldap-query-note");
+  if (e.nota) { note.textContent = e.nota; note.hidden = false; } else { note.hidden = true; }
+});
+
+function renderLdapEntries(res) {
+  $("ldap-query-summary").textContent =
+    `${res.objetos} objeto(s)${res.truncado ? ` · mostrando ${res.filas.length}` : ""} · base ${res.base}` +
+    (res.dns_host ? ` · ${res.dns_host}` : "");
+  const warn = $("ldap-query-warnings"), avisos = res.avisos || [];
+  if (avisos.length) { warn.textContent = avisos.join(" · "); warn.hidden = false; } else { warn.hidden = true; }
+  $("ldap-query-entries").innerHTML = res.filas.map(f => {
+    const attrs = f.atributos.map(([n, v]) =>
+      `<div class="ldap-attr"><span class="ldap-attr-name">${escapeHtml(n)}</span><span class="ldap-attr-val">${escapeHtml(v)}</span></div>`).join("");
+    return `<div class="ldap-entry"><div class="ldap-dn">${escapeHtml(f.dn)}</div>${attrs}</div>`;
+  }).join("") || '<p class="field-hint">Sin resultados para este filtro.</p>';
+  const sent = $("ldap-query-sent");
+  if (res.ldap_id) { sent.textContent = "Log guardado"; sent.className = "badge complete"; }
+  else if (res.objetos > 0) { sent.textContent = "Log no guardado"; sent.className = "badge error"; }
+  else { sent.textContent = ""; sent.className = "badge"; }
+  $("ldap-query-log").hidden = !res.ldap_id;
+  if (res.ldap_id) $("ldap-query-log").href = `/api/ldap/${res.ldap_id}/log`;
+  $("ldap-query-results").hidden = false;
+}
+
+$("ldap-query-tls").addEventListener("change", () => {
+  // Con los puertos estándar, el puerto sigue a la casilla; uno a medida se respeta.
+  const port = $("ldap-query-port"), tls = $("ldap-query-tls").checked;
+  if (tls && port.value === "389") port.value = "636";
+  else if (!tls && port.value === "636") port.value = "389";
+  ldapTlsNotice();
+});
+$("ldap-query-audit").addEventListener("click", openLdapQuery);
+document.querySelector(".close-ldap-query").addEventListener("click", () => $("ldap-query-dialog").close());
+$("ldap-query-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const atributos = $("ldap-query-attrs").value.trim();
+  let omitirObjectClass = false;
+  if (ldapAttrsOmitObjectClass(atributos)) {
+    if (!window.confirm("Has quitado objectClass de los atributos. Sin objectClass, bofhound no puede clasificar " +
+        "los objetos y en BloodHound salen como «Unknown Objects», sin datos útiles. " +
+        "¿Ejecutar la consulta igualmente?")) return;   // se queda en el formulario para que vuelva a ponerlo
+    omitirObjectClass = true;
+  }
+  const launch = $("launch-ldap-query");
+  launch.disabled = true; $("ldap-query-error").hidden = true;
+  try {
+    const res = await request(`/api/audits/${currentAudit}/ldap-consulta`, {
+      dc: $("ldap-query-dc").value.trim(), usuario: $("ldap-query-user").value.trim(),
+      contrasena: $("ldap-query-pass").value, filtro: $("ldap-query-filter").value.trim(),
+      atributos, scope: Number($("ldap-query-scope").value),
+      puerto: Number($("ldap-query-port").value), tls: $("ldap-query-tls").checked,
+      base: $("ldap-query-base").value.trim(), omitir_objectclass: omitirObjectClass});
+    $("ldap-query-pass").value = "";   // la contraseña no se queda en el formulario
+    renderLdapEntries(res);
+    if (res.ldap_id) await refreshLdap();   // la consulta aparece en «Consultas LDAP de esta ficha»
+  } catch (error) {
+    $("ldap-query-error").textContent = error.message; $("ldap-query-error").hidden = false;
+  } finally { launch.disabled = false; }
 });
 async function boot() {
   try {

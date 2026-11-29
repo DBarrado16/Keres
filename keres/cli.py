@@ -15,7 +15,7 @@ import sys
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import ParseError
 
-from . import __version__, barra, gowitness, modelo, parser, proxy, report, targets, views
+from . import __version__, barra, gowitness, modelo, parser, proxy, report, socks, targets, views
 
 
 def positive(value: str) -> int:
@@ -49,6 +49,13 @@ def model_option(check):
     return parse
 
 
+def socks_door(value: str) -> tuple[str, int]:
+    try:
+        return socks.direccion(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def build_parser() -> argparse.ArgumentParser:
     command = argparse.ArgumentParser(prog="keres", description="Capturas web desde resultados nmap, agrupadas por rango y subred.")
     command.add_argument("--version", action="version", version=__version__)
@@ -73,6 +80,8 @@ def build_parser() -> argparse.ArgumentParser:
                          help="No probar el otro esquema (http/https) ni reintentar con el otro motor las páginas que cargan pero no dan imagen")
     capture.add_argument("--sin-barra-url", action="store_true",
                          help="No quemar la barra con la URL en las capturas (por defecto sí se quema)")
+    capture.add_argument("--socks", type=socks_door, metavar="127.0.0.1:PUERTO",
+                         help="Salir por un túnel SOCKS5 de este equipo (ssh -D, ssh -R…); si no responde, no se conecta con nadie")
     capture.add_argument("--chrome", help="Ruta o nombre del ejecutable Chrome/Chromium/Edge")
     capture.add_argument("--gowitness", help="Ruta o nombre del ejecutable gowitness v3")
     capture.add_argument("--stop-file", help=argparse.SUPPRESS)
@@ -122,6 +131,28 @@ def build_parser() -> argparse.ArgumentParser:
 
     setup = subcommands.add_parser("instalar", help=f"Descargar y verificar gowitness {gowitness.VERSION} en bin/")
     setup.add_argument("--forzar", action="store_true", help="Descargar aunque ya exista en bin/")
+
+    ldap_cmd = subcommands.add_parser("ldap", help="Consultar un controlador de dominio por LDAPS para bofhound")
+    ldap_cmd.add_argument("--dc", help="IP del controlador de dominio (en alcance); no un nombre")
+    ldap_cmd.add_argument("-u", "--usuario", help="Usuario del bind (usuario@dominio, DOMINIO\\usuario o un DN)")
+    ldap_cmd.add_argument("-r", "--rangos", help="Fichero con el alcance (un CIDR por línea); el DC tiene que estar dentro")
+    ldap_cmd.add_argument("--excluir", help="Fichero con IP o CIDR que nunca se contactan")
+    ldap_cmd.add_argument("--base", help="Base de búsqueda del dominio (por defecto, la del rootDSE del DC)")
+    ldap_cmd.add_argument("--filtro", help="Filtro a medida: una sola búsqueda (p. ej. '(servicePrincipalName=*)'). "
+                          "Por defecto, el volcado de tres búsquedas para bofhound.")
+    ldap_cmd.add_argument("--atributos", help="Atributos separados por comas (con --filtro); vacío = todos")
+    ldap_cmd.add_argument("--scope", choices=("base", "un-nivel", "subarbol"), default="subarbol",
+                          help="Ámbito de la búsqueda a medida (con --filtro); por defecto, subárbol")
+    ldap_cmd.add_argument("--sin-objectclass", action="store_true",
+                          help="No añade objectClass a --atributos. Por defecto se añade: bofhound lo necesita para "
+                               "clasificar los objetos (sin él, salen como «Unknown Objects»)")
+    ldap_cmd.add_argument("--biblioteca", action="store_true",
+                          help="Lista las consultas de la biblioteca CRTO y sale (no conecta con nadie)")
+    ldap_cmd.add_argument("--puerto", type=port_number, default=636, help="Puerto del DC (636)")
+    ldap_cmd.add_argument("--sin-tls", action="store_true",
+                          help="LDAP sin cifrar (p. ej. --puerto 389): usuario y contraseña viajan en claro")
+    ldap_cmd.add_argument("--timeout", type=positive, default=30, help="Tiempo máximo por operación, segundos (30)")
+    ldap_cmd.add_argument("-o", "--salida", help="Fichero del log (por defecto salida/ldap-FECHA-HORA.log)")
     return command
 
 
@@ -130,6 +161,9 @@ def folder_name(cidr: str) -> str:
 
 
 OUT_OF_LIVE_SCOPE = "Salió del alcance antes de capturarse: no se contactó."
+
+
+TUNNEL_DOWN = "El túnel SOCKS dejó de responder: no se contactó con nadie más."
 
 
 def in_live_scope(path: str | None, urls: list[str]) -> list[str]:
@@ -237,6 +271,9 @@ def capture(args) -> int:
     opts = {"threads": args.hilos, "timeout": args.timeout, "delay": args.delay,
             "format": args.formato, "chrome": chrome, "fullpage": args.pagina_completa,
             "driver": args.driver, "retry": not args.sin_reintento}
+    door = getattr(args, "socks", None)
+    if door:
+        opts["socks"] = socks.texto(door)   # queda en el manifiesto: esta captura salió por el túnel
     url_bar = not args.sin_barra_url
     if url_bar:
         opts["format"] = "png"  # la barra se compone como PNG; se fuerza para que sustituya a la captura
@@ -284,7 +321,23 @@ def capture(args) -> int:
         excluded = targets.read_networks_file(args.excluir) if getattr(args, "excluir", None) else []
         scope_source = proxy.AlcanceFijo(proxy.alcance_de_consola(
             [t["ip"] for g in groups for t in g["objetivos"]], ranges, getattr(args, "solo_rangos", False), excluded))
-    scope_proxy = proxy.Proxy(scope_source, max(1, opts["timeout"] - 1))
+    # Con --socks, el proxy no conecta por su cuenta: se lo pide a la puerta, con la IP ya comprobada.
+    # Si la puerta no responde, la conexión falla (fallo `tunel`); nunca se va directo.
+    connect = {"conectar": socks.conector(door)} if door else {}
+    scope_proxy = proxy.Proxy(scope_source, max(1, opts["timeout"] - 1), **connect)
+    tunnel_down = False
+
+    def tunnel_up() -> bool:
+        """Sin túnel, siempre. Con él, si la puerta responde ahora; una vez caído, ya no se lanza nada más."""
+        nonlocal tunnel_down
+        if door and not tunnel_down:
+            try:
+                socks.saludar(door)
+            except socks.TunelCaido as exc:
+                tunnel_down = True
+                print(f"  {TUNNEL_DOWN} ({exc})", file=sys.stderr, flush=True)
+        return not tunnel_down
+
     scope_proxy.iniciar()
     engine["proxy"] = scope_proxy.url
     try:
@@ -292,6 +345,7 @@ def capture(args) -> int:
             if getattr(args, "stop_file", None) and Path(args.stop_file).exists():
                 interrupted = True
                 break
+            # Con el túnel caído no se lanza nada más, pero cada subred se recoge con el motivo (no queda «pendiente»).
             directory = report.inside(root, group["carpeta"])
             directory.mkdir(parents=True)
             group["estado"] = "en_curso"
@@ -301,8 +355,10 @@ def capture(args) -> int:
             # El alcance se recomprueba justo antes de cada pasada: puede haber cambiado desde el plan.
             urls = in_live_scope(args.alcance_vivo, planned)
             error = ""
+            if urls and not tunnel_up():
+                error = TUNNEL_DOWN
             try:
-                if urls:
+                if urls and not error:
                     try:
                         scope_proxy.registro(directory / gowitness.PROXY_LOG)
                         gowitness.scan_subnet(binary, directory, urls, engine)
@@ -312,7 +368,7 @@ def capture(args) -> int:
                         if getattr(args, "stop_file", None) and Path(args.stop_file).exists():
                             raise KeyboardInterrupt from None
                         urls = in_live_scope(args.alcance_vivo, urls)  # el alcance pudo cambiar entretanto
-                        if urls:
+                        if urls and tunnel_up():
                             scope_proxy.registro(directory / gowitness.PROXY_LOG)
                             gowitness.scan_subnet(binary, directory, urls, engine)
                 stopping = getattr(args, "stop_file", None) and Path(args.stop_file).exists()
@@ -322,7 +378,7 @@ def capture(args) -> int:
                 # un reintento de gorod, y sigue haciendo falta aunque gorod esté bloqueado.
                 alternatives = gowitness.scheme_candidates(directory, urls) if opts["retry"] and not stopping and urls else []
                 alternatives = in_live_scope(args.alcance_vivo, alternatives) if alternatives else []
-                if alternatives:
+                if alternatives and tunnel_up():
                     print(f"  {len(alternatives)} sin respuesta; se prueban con el otro esquema (http/https)...", flush=True)
                     try:
                         scope_proxy.registro(directory / gowitness.SCHEME_PROXY_LOG)
@@ -335,7 +391,7 @@ def capture(args) -> int:
                     stopping = getattr(args, "stop_file", None) and Path(args.stop_file).exists()
                 retry = gowitness.retry_candidates(directory, urls + alternatives) if engine["retry"] and not stopping else []
                 retry = in_live_scope(args.alcance_vivo, retry) if retry else []
-                if retry:
+                if retry and tunnel_up():
                     # La página respondió pero no hubo imagen: el otro motor a veces sí la obtiene.
                     other = gowitness.other_driver(engine["driver"])
                     print(f"  {len(retry)} sin imagen; se reintentan con el motor {other}...", flush=True)
@@ -387,16 +443,116 @@ def capture(args) -> int:
         scope_proxy.parar()
 
     shots = sum(g.get("capturas", 0) for g in groups)
+    # Las que respondieron con un error HTTP y sin página no tienen nada que capturar: no hacen parcial la ejecución.
+    done = shots + sum(g.get("sin_pagina", 0) for g in groups)
     has_error = any(g["estado"] == "error" for g in groups)
-    manifest["estado"] = "interrumpida" if interrupted else ("completa" if shots == count and not has_error else "parcial")
+    if interrupted:
+        manifest["estado"], code = "interrumpida", 130
+    elif tunnel_down:
+        # Lo capturado antes de que se cayera el túnel vale; sin nada capturado, es un error.
+        manifest["estado"], code = ("parcial", 3) if shots else ("error", 1)
+    else:
+        manifest["estado"] = "completa" if done == count and not has_error else "parcial"
+        code = 1 if has_error else (3 if done < count else 0)
     manifest["fin"] = datetime.now(timezone.utc).isoformat()
     report.write_index(root, manifest)
     print(f"Resultado: {shots}/{count} capturas. Índice: {root / 'indice.csv'}")
     print(f'Visor: python -m keres ver "{root}"')
-    return 130 if interrupted else (1 if has_error else (3 if shots < count else 0))
+    return code
 
 
 only_this_machine = targets.is_local_host  # dirección de escucha del visor
+
+
+def ldap_query(args) -> int:
+    """Consulta un DC por LDAPS con bind simple y escribe el log para bofhound. El alcance se comprueba justo antes de conectar y se recomprueba en cada búsqueda."""
+    import getpass
+    from . import ldap, ldap_biblioteca
+
+    if args.biblioteca:
+        for e in ldap_biblioteca.biblioteca():
+            attrs = ", ".join(e["atributos"]) or "*"
+            print(f"[{e['seccion']}] {e['titulo']}")
+            print(f"    filtro: {e['filtro']}")
+            print(f"    atributos: {attrs}" + (f"  base: {e['base']}" if e["base"] else ""))
+            if e["nota"]:
+                print(f"    nota: {e['nota']}")
+        return 0
+
+    if not args.dc or not args.usuario or not args.rangos:
+        print("Error: hacen falta --dc, --usuario y --rangos (o usa --biblioteca para ver las plantillas).",
+              file=sys.stderr)
+        return 2
+    try:
+        ipaddress.ip_address(args.dc)
+    except ValueError:
+        print("Error: --dc tiene que ser una IP (no un nombre): se conecta a la IP que está en alcance.", file=sys.stderr)
+        return 2
+    ranges = targets.read_networks_file(args.rangos)
+    excluded = targets.read_networks_file(args.excluir) if args.excluir else []
+    scope = targets.Scope(ranges, excluded)
+    if scope.status(args.dc) != scope.IN:
+        print(f"Error: {args.dc} no está en el alcance de {args.rangos}: no se conecta.", file=sys.stderr)
+        return 1
+
+    if sys.stdin.isatty():
+        contrasena = getpass.getpass(f"Contraseña de {args.usuario}: ")
+    else:
+        contrasena = sys.stdin.readline().rstrip("\n")   # ejecuciones con la contraseña por la entrada estándar
+    if not contrasena:
+        print("Error: la contraseña no puede estar vacía (un bind simple sin contraseña sería anónimo).", file=sys.stderr)
+        return 1
+
+    destino = Path(args.salida) if args.salida else Path("salida") / f"ldap-{datetime.now():%Y%m%d-%H%M%S}.log"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+
+    def comprobar(ip):
+        if scope.status(ip) != scope.IN:
+            raise ldap.FueraDeAlcance(f"{ip} dejó de estar en alcance: no se conectó.")
+
+    tls = not args.sin_tls
+    print(f"Consultando {'ldaps' if tls else 'ldap'}://{args.dc}:{args.puerto} como {args.usuario}…", file=sys.stderr)
+    if tls:
+        print("Aviso: no se verifica el certificado del DC; con un LDAPS sin verificar, quien esté en medio podría "
+              "leer la contraseña del bind.", file=sys.stderr)
+    else:
+        print("Aviso: sin TLS, el usuario y la contraseña viajan sin cifrar; una VPN solo los protege dentro del "
+              "túnel.", file=sys.stderr)
+
+    if args.filtro:   # consulta a medida: una sola búsqueda, con las filas por la salida estándar
+        atributos = [a.strip() for a in (args.atributos or "").replace(",", " ").split() if a.strip()]
+        try:
+            with open(destino, "w", encoding="utf-8", newline="\n") as salida:
+                res = ldap.buscar(args.dc, args.usuario, contrasena, filtro=args.filtro, atributos=atributos,
+                                  scope=ldap.ALCANCES[args.scope.replace("-", "_")], puerto=args.puerto, base=args.base,
+                                  comprobar=comprobar, tls=tls, timeout=args.timeout,
+                                  incluir_objectclass=not args.sin_objectclass,
+                                  aviso=lambda t: print("Aviso: " + t, file=sys.stderr))
+        except ldap.LdapError as exc:
+            print(f"Error: {exc}  Log parcial en {destino}", file=sys.stderr)
+            return 1
+        for fila in res["filas"]:
+            print(fila["dn"])
+            for nombre, valor in fila["atributos"]:
+                print(f"  {nombre}: {valor}")
+        if res["truncado"]:
+            print(f"(se muestran {len(res['filas'])} de {res['objetos']} objetos)", file=sys.stderr)
+        print(f"{res['objetos']} objetos. Log: {destino}", file=sys.stderr)
+        return 0
+
+    try:
+        with open(destino, "w", encoding="utf-8", newline="\n") as salida:
+            res = ldap.consultar(args.dc, args.usuario, contrasena, salida, puerto=args.puerto, base=args.base,
+                                 comprobar=comprobar, tls=tls, timeout=args.timeout,
+                                 aviso=lambda t: print("Aviso: " + t, file=sys.stderr))
+    except ldap.LdapError as exc:
+        print(f"Error: {exc}  Log parcial en {destino}", file=sys.stderr)
+        return 1
+    for b in res["busquedas"]:
+        estado = b["error"] or (f"{b['objetos']} objetos" + (", sin criticidad" if b["sin_criticidad"] else ""))
+        print(f"  {b['nombre']}: {estado}", file=sys.stderr)
+    print(f"{res['total']} objetos en total. Log: {destino}", file=sys.stderr)
+    return 0
 
 
 def show(args) -> int:
@@ -455,6 +611,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "web":
             from .web import serve_portal
             return serve_portal(args)
+        if args.command == "ldap":
+            return ldap_query(args)
         if args.command == "instalar":
             return install(args)
         return capture(args) if args.command == "capturar" else show(args)

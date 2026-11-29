@@ -34,10 +34,10 @@ PROXY_LOG = "proxy.jsonl"
 SCHEME_PROXY_LOG = "proxy-esquema.jsonl"
 RETRY_PROXY_LOG = "proxy-reintento.jsonl"
 PROXY_LOGS = (PROXY_LOG, SCHEME_PROXY_LOG, RETRY_PROXY_LOG)
-# Motores de gowitness para manejar el navegador. gorod va primero: chromedp se
-# queda sin imagen en páginas que gorod captura (probado con scanme.nmap.org y
-# una espera de 3 s o más).
-DRIVERS = ("gorod", "chromedp")
+# Motores de gowitness para manejar el navegador. chromedp se queda sin imagen en
+# páginas que gorod captura (probado con scanme.nmap.org y una espera de 3 s o
+# más); esas las cubre el reintento con gorod.
+DRIVERS = ("chromedp", "gorod")  # el primero es el de por defecto (chromedp desde el 2026-11-16)
 GRAB_FAILED = "could not grab screenshot"
 WITNESS_FAILED = "failed to witness target"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -429,14 +429,35 @@ _DIRECT_ERRORS = {"rechazada": "net::ERR_CONNECTION_REFUSED", "sin_respuesta": "
                   "denegada": "net::ERR_NETWORK_ACCESS_DENIED", "inalcanzable": "net::ERR_ADDRESS_UNREACHABLE"}
 
 
+# La puerta SOCKS de la ficha no respondió: el fallo es del túnel del auditor, no del objetivo.
+SOCKS_DOWN = ("El túnel SOCKS de la ficha no respondió (ERR_TUNNEL_CONNECTION_FAILED). "
+              "Comprueba que sigue abierto.")
+
+
 def _without_proxy(message: str, url: str, failures: dict[str, str]) -> str:
-    direct = _DIRECT_ERRORS.get(failures.get(_destino(url) or ""))
+    failure = failures.get(_destino(url) or "")
+    if failure == "tunel" and any(error in message for error in _TUNNEL_ERRORS):
+        return SOCKS_DOWN
+    direct = _DIRECT_ERRORS.get(failure)
     if direct is None:
         return message
     for error in _TUNNEL_ERRORS:
         if error in message:
             return message.replace(error, direct)
     return message
+
+
+HTTP_ERROR_NO_PAGE = "ERR_HTTP_RESPONSE_CODE_FAILURE"
+
+
+def answered_without_page(error: str, url: str, failures: dict[str, str]) -> bool:
+    """El servidor contestó con un código de error HTTP y sin página: no hay nada que capturar y no es una incidencia.
+
+    Con el proxy de alcance, Chrome da ese mismo error cuando falla el túnel; si el proxy anotó un fallo hacia ese
+    `ip:puerto` (`read_failures`), sí es una incidencia."""
+    if HTTP_ERROR_NO_PAGE not in (error or ""):
+        return False
+    return not any(failures.get(_destino(u) or "") for u in (url, other_scheme(url)))
 
 
 def read_errors(directory: Path) -> dict[str, str]:

@@ -22,8 +22,8 @@ auditoria ─┬─ alcance (reglas incluir/excluir)
 - **Evidencia** es un archivo que respalda algo: el Nmap original, una imagen o un registro.
 - **Prioridad** es lo que un análisis con IA dijo de un activo de su importación: rol probable, nivel (alta, media, baja, o `sin_analisis` si la respuesta del modelo no valía), motivo y siguiente paso sugerido. Es una opinión asesora: no cambia nada del inventario. Una importación guarda su último análisis completo y, como mucho, un intento posterior; el intento solo sustituye al completo, en la misma transacción en que guarda sus prioridades, si termina bien.
 - **Resultado de credenciales** es lo que una prueba de credenciales por defecto obtuvo de cada servicio en alcance: si entró (con qué usuario y clave), no entró o error. El catálogo de contraseñas de fábrica vive en `credencial_catalogo`, volcado desde un fichero versionado del repo (`credenciales.json`); también **crece desde el portal** (botón «Añadir al catálogo»): escribe una entrada en ese fichero y se recarga por huella, sin migración. Como el análisis, una importación guarda su última prueba completa y, como mucho, un intento posterior; solo se sustituye al terminar bien.
-- **Resultado del descubrimiento** son las observaciones que deja una ejecución `descubrimiento`: los nombres hallados (DNS inverso) van al activo como `observacion_activo.nombres`, y cada IP que responde como servidor DNS se anota como un servicio `udp/53` con su `observacion`. No hay tablas ni migración nuevas: reutiliza las de observación, igual que una importación.
-- **Escaneo** es una ejecución `escaneo` (Nmap lanzado desde el portal). No tiene tablas propias: su resultado es una ejecución `importacion` normal en la misma auditoría, creada por el mismo camino que un fichero subido. Sus `opciones` guardan los rangos elegidos, los presets, si capturar al terminar y, al importar, `importacion` (el id de la importación). A su vez, las `opciones` de esa importación guardan `escaneo` (el id del escaneo). El vínculo va en `opciones` y **no** en `origen_id`, cuya clave ajena borra en cascada: borrar el escaneo deja la importación (son los datos) y borrar la importación deja el escaneo apuntando a una importación borrada. La migración 9 añade `escaneo` al `CHECK` de `ejecucion.tipo`.
+- **Resultado del descubrimiento** son las observaciones que deja una ejecución `descubrimiento`: los nombres hallados (DNS inverso) van al activo como `observacion_activo.nombres`, y cada IP que responde como servidor DNS se anota como un servicio `udp/53` (o `tcp/53` si se preguntó por TCP) con su `observacion`. Desde que la pestaña DNS es de la ficha, el descubrimiento tiene `origen_id` NULL y en `opciones` van `modo`, `rangos`, `servidor`, `tcp` y `espera`; los anteriores colgaban de una importación y se quedan así. En `paquete_ia`, los nombres de un activo son los de su último Nmap más los de su último descubrimiento, sin repetir (`asset_names`); los scripts, el `<host>` y los datos de cada servicio salen del Nmap, y lo del descubrimiento solo vale para un servicio que ningún Nmap vio. No hay tablas ni migración nuevas: reutiliza las de observación, igual que una importación.
+- **Escaneo** es una ejecución `escaneo` (Nmap lanzado desde el portal). Su `nombre` es el que da el usuario al lanzarlo (o «Escaneo Nmap · fecha») y lo hereda su importación, igual que las opciones de captura elegidas (`opciones.captura`; sin ellas, las de por defecto); el Nmap XML se descarga de las copias en `entradas/` de esa importación. No tiene tablas propias: su resultado es una ejecución `importacion` normal en la misma auditoría, creada por el mismo camino que un fichero subido. Sus `opciones` guardan los rangos elegidos, los presets, si capturar al terminar y, al importar, `importacion` (el id de la importación). A su vez, las `opciones` de esa importación guardan `escaneo` (el id del escaneo). El vínculo va en `opciones` y **no** en `origen_id`, cuya clave ajena borra en cascada: borrar el escaneo deja la importación (son los datos) y borrar la importación deja el escaneo apuntando a una importación borrada. La migración 9 añade `escaneo` al `CHECK` de `ejecucion.tipo`.
 
 ## Tablas
 
@@ -32,7 +32,9 @@ CREATE TABLE auditoria (
   id        TEXT PRIMARY KEY,          -- uuid hex
   nombre    TEXT NOT NULL,
   creada    TEXT NOT NULL,             -- ISO 8601 UTC
-  notas     TEXT NOT NULL DEFAULT ''
+  notas     TEXT NOT NULL DEFAULT '',
+  socks        TEXT NOT NULL DEFAULT '',   -- puerta SOCKS5 de este equipo (migración 12)
+  socks_activo INTEGER NOT NULL DEFAULT 0 CHECK (socks_activo IN (0, 1))
 );
 
 CREATE TABLE alcance (
@@ -47,11 +49,11 @@ CREATE TABLE alcance (
 CREATE TABLE ejecucion (
   id           TEXT PRIMARY KEY,       -- uuid hex; en importaciones coincide con la carpeta de portal_datos
   auditoria_id TEXT NOT NULL REFERENCES auditoria(id) ON DELETE CASCADE,
-  tipo         TEXT NOT NULL CHECK (tipo IN ('importacion', 'captura', 'descubrimiento', 'analisis', 'credenciales', 'version', 'vuln', 'escaneo')),
+  tipo         TEXT NOT NULL CHECK (tipo IN ('importacion', 'captura', 'descubrimiento', 'analisis', 'credenciales', 'version', 'vuln', 'escaneo', 'ldap')),
   origen_id    TEXT REFERENCES ejecucion(id) ON DELETE CASCADE,  -- captura o análisis -> importación de la que salen
   nombre       TEXT NOT NULL,
   estado       TEXT NOT NULL CHECK (estado IN (...)),  -- los nueve estados de CONTRATOS.md 0.4
-  opciones     TEXT NOT NULL DEFAULT '{}',      -- JSON: hilos, timeout, formato...; escaneo: rangos, presets, capturar, importacion
+  opciones     TEXT NOT NULL DEFAULT '{}',      -- JSON: hilos, timeout, formato...; escaneo: rangos, presets, capturar, importacion; ldap: ver migración 13 (NUNCA la contraseña)
   creada       TEXT NOT NULL,
   iniciada     TEXT,
   terminada    TEXT,
@@ -273,7 +275,9 @@ evidencia (imagen) ← captura → servicio 443/tcp → activo 10.10.5.3 → aud
 - Las migraciones son funciones numeradas en `keres/db.py` (`1: esquema inicial`, `2: …`). La base guarda su versión en `PRAGMA user_version` y al abrirla se aplican en una transacción las que falten. Nunca se edita una migración ya publicada; se añade otra.
 - La migración 9 reconstruye `ejecucion` para añadir el tipo `escaneo` al `CHECK`, como las anteriores que cambiaron ese `CHECK`; no crea tablas nuevas.
 - La migración 10 añade los índices que faltaban en columnas hijas de claves foráneas: `captura(evidencia_id)`, `deteccion(ejecucion_id)` y `credencial_resultado(ejecucion_id)`. Sin índice, borrar una fila padre recorre entera la tabla hija; al borrar una captura, cada imagen recorría `captura`. Toda clave foránea nueva lleva índice en su columna hija (lo comprueba `tests/test_db.py`).
+- La migración 12 añade `auditoria.socks` (la puerta SOCKS5 de este equipo, `127.0.0.1:1080`; vacía si no hay) y `auditoria.socks_activo` (0 o 1): la salida por túnel de la ficha (CONTRATOS §0.3). Desactivarla conserva la dirección.
 - La migración 11 crea `respuesta_http`: por captura, las cabeceras, tecnologías, TLS y código fuente (HTML, con tope de 512 KB y marca `html_truncado`) que gowitness vio, para el paquete de priorización con IA. Se guarda al volcar los resultados (`record_captures`) leyendo la base de gowitness en disco, sin conectar con nadie; repetir el volcado la sustituye y borrar la captura la borra. El Nmap entero no se duplica en la base: los XML originales ya son evidencia `nmap` y el paquete extrae de ellos el `<host>` de cada IP en alcance.
+- La migración 13 reconstruye `ejecucion` para añadir el tipo `ldap` al `CHECK` (consulta LDAP a un DC, o un log de ldapsearch importado); no crea tablas nuevas. Una ejecución `ldap` guarda el log en formato ldapsearch BOF como evidencia `registro` (con su SHA-256) y, en `opciones`, `origen: importado` y `fichero`, o, en las consultas del portal, `origen: consulta`, `dc`, `usuario`, `puerto`, `tls`, `filtro` y `total`. **Nunca guarda la contraseña.** El resto del programa (análisis, vulnerabilidades, credenciales, paquete para IA) filtra por tipo y no la mira.
 - Cambiar un `CHECK` (por ejemplo, añadir el tipo `descubrimiento`) obliga a reconstruir la tabla: `CREATE TABLE nueva_X`, copiar, `DROP TABLE X`, `ALTER TABLE nueva_X RENAME TO X`. `migrate()` desactiva las claves foráneas durante las migraciones para que ese `DROP` no borre en cascada lo que depende de la tabla, y rechaza la migración si `PRAGMA foreign_key_check` encuentra referencias rotas.
 - **Migración del historial:** la primera vez se crea la auditoría «Importadas». Cada carpeta antigua de `portal_datos/` genera una ejecución `importacion` (con sus Nmap como evidencia) y, si se capturó, una `captura` con sus resultados e imágenes. Las carpetas originales no se modifican (salvo el fichero `parar` de una ejecución que estaba activa; ver el paso 5).
 

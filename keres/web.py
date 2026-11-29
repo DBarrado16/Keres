@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import ipaddress
 import json
+import math
 import mimetypes
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 import uuid
 import webbrowser
 from xml.etree.ElementTree import ParseError
@@ -32,8 +33,8 @@ import zipfile
 
 from . import __version__
 from . import (auditoria, catalogo, cli, credenciales, cve, db, descubrimiento, escaneo, exploits, favicones,
-               fingerprint, gowitness, inventory, modelo, parser, prioridad, probador, redes, report, targets,
-               vulnerabilidades)
+               fingerprint, gowitness, inventory, ldap, ldap_biblioteca, modelo, parser, prioridad, probador, redes,
+               report, socks, targets, vulnerabilidades)
 
 VERSION_AVISO = ("Con la API de Claude, el HTML y las cabeceras de cada captura salen de tu equipo "
                  "hacia la nube de Anthropic. La clave va en la variable de entorno ANTHROPIC_API_KEY.")
@@ -75,6 +76,8 @@ def ollama_de(ia_url: str) -> str | None:
         return ia_url[:-len("/v1")]
     return None
 
+AVISO_CERT_LDAP = ("Keres NO verifica el certificado del DC (los DC de laboratorio rara vez tienen uno de "
+                   "confianza): con un LDAPS sin verificar, quien esté en medio podría leer la contraseña del bind.")
 STATIC = Path(__file__).parent / "static"
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -85,6 +88,7 @@ STATIC_FILES = {
 }
 MAX_BODY = 32 * 1024 * 1024
 ACTIVE = {"en_cola", "en_curso", "deteniendo"}
+DNS_PAGINA = 50  # filas por página en las tablas de la pestaña DNS
 # Datos del cruce de vulnerabilidades, dentro de la carpeta de datos del portal: los feeds de la NVD
 # (temporales), y los ficheros públicos de exploits ya descargados (exploits.KEV_FICHERO y EXPLOITDB_FICHERO).
 CARPETA_VULNS = "vulnerabilidades"
@@ -113,6 +117,16 @@ def write_scope_files(directory, scope):
 
 
 LIVE_SCOPE = "alcance-vivo.json"
+
+MAX_ESPERA_DNS = 10.0  # segundos entre consultas DNS, como mucho
+
+
+def _espera_dns(valor) -> float:
+    """La pausa entre consultas DNS en segundos (0 a MAX_ESPERA_DNS); ValueError si no es un número de ese tramo."""
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)) or not math.isfinite(valor) \
+            or not 0 <= valor <= MAX_ESPERA_DNS:
+        raise ValueError(f"La espera entre consultas va de 0 a {MAX_ESPERA_DNS:g} segundos")
+    return float(valor)
 
 
 def write_live_scope(directory, scope):
@@ -146,6 +160,28 @@ def text_field(value, label, maximum):
     return value
 
 
+_ATTR_VALIDO = re.compile(r"^[A-Za-z0-9.;*-]{1,128}$")   # nombre de atributo LDAP (o «*»); sin espacios ni control
+
+
+def _atributos_consulta(raw) -> list[str]:
+    """Normaliza los atributos de una consulta interactiva: lista o cadena separada por comas/espacios. Vacío = []
+    (`ldap.buscar` pedirá «*»). ValueError si algún atributo tiene caracteres raros o hay demasiados."""
+    if raw in (None, ""):
+        return []
+    if isinstance(raw, str):
+        nombres = [t for t in re.split(r"[\s,]+", raw.strip()) if t]
+    elif isinstance(raw, list):
+        nombres = [t.strip() for t in raw if isinstance(t, str) and t.strip()]
+    else:
+        raise ValueError("Atributos: indica una lista o una cadena separada por comas.")
+    if len(nombres) > 100:
+        raise ValueError("Atributos: demasiados (máximo 100).")
+    for n in nombres:
+        if not _ATTR_VALIDO.match(n):
+            raise ValueError(f"Atributo inválido: {n!r}")
+    return nombres
+
+
 def options_from(raw):
     if not isinstance(raw, dict):
         raise ValueError("Opciones inválidas")
@@ -171,6 +207,50 @@ def options_from(raw):
     return result
 
 
+# Salida por túnel SOCKS de la ficha (docs/CONTRATOS.md 0.3): solo las capturas pasan por él. Lo demás saldría
+# desde este equipo, que puede tener una red con los mismos rangos que la del cliente.
+SOCKS_BLOQUEA_NMAP = ("Esta ficha sale por un túnel SOCKS y Nmap no pasa por él. "
+                      "Lanza Nmap en el equipo del cliente e importa el XML.")
+SOCKS_BLOQUEA_DNS = ("Esta ficha sale por un túnel SOCKS y el descubrimiento DNS no pasa por él: "
+                     "preguntaría desde este equipo, no desde la red del cliente.")
+SOCKS_BLOQUEA_CREDENCIALES = ("Esta ficha sale por un túnel SOCKS y la prueba de credenciales no pasa por él: "
+                              "probaría desde este equipo, no desde la red del cliente.")
+SOCKS_BLOQUEOS = {"nmap": SOCKS_BLOQUEA_NMAP, "dns": SOCKS_BLOQUEA_DNS, "credenciales": SOCKS_BLOQUEA_CREDENCIALES}
+SOCKS_CAIDO = "El túnel SOCKS de la ficha no responde: la captura no se lanzó y no se contactó con nadie."
+SOCKS_CAIDO_LDAP = "El túnel SOCKS de la ficha no responde: la consulta LDAP no se lanzó y no se contactó con nadie."
+SOCKS_CAMBIO_LDAP = "La salida por túnel de la ficha cambió: no se conectó. Vuelve a lanzar la consulta."
+SOCKS_ILEGIBLE = ("No se pudo leer la salida por túnel de la ficha: la captura no se lanzó y no se contactó con nadie. "
+                  "Consulta la terminal del portal.")
+
+
+def _bloqueo_socks(con, audit_id, herramienta) -> str | None:
+    """Por qué `herramienta` (clave de SOCKS_BLOQUEOS) no se lanza en la ficha: su salida por túnel está activada."""
+    return SOCKS_BLOQUEOS[herramienta] if audit_id and auditoria.socks(con, audit_id)[1] else None
+
+
+def _con_bloqueos(ficha: dict) -> dict:
+    """La ficha con lo que su salida por túnel no deja lanzar, con el mismo texto que el 409."""
+    ficha["bloqueos"] = SOCKS_BLOQUEOS if ficha["socks_activo"] else {}
+    return ficha
+
+
+def _socks_saludo(texto: str) -> str:
+    """'conectada' si la puerta escrita responde y habla SOCKS5; 'sin_conexion' si no. Solo el saludo."""
+    try:
+        socks.saludar(socks.direccion(texto))
+    except (socks.TunelCaido, ValueError):
+        return "sin_conexion"
+    return "conectada"
+
+
+def _capturada_por_tunel(root: Path) -> bool:
+    """¿La captura de esta carpeta salió por un túnel SOCKS? Lo dice su manifiesto."""
+    try:
+        return bool(json.loads((root / report.MANIFEST).read_text(encoding="utf-8"))["opciones"].get("socks"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 class _AlcanceVivo:
     """status(ip) con el alcance VIGENTE de la ficha; relee solo cuando cambia store.scope_changes.
 
@@ -181,14 +261,17 @@ class _AlcanceVivo:
     def __init__(self, store, audit_id):
         self._store, self._audit_id = store, audit_id
         self._lock, self._contador, self._scope = threading.Lock(), None, None
+        self.tunel = False
 
     def status(self, ip):
+        """Quien lo consulta (DNS, favicon) conecta directo: con la salida por túnel activada, ninguna IP vale."""
         with self._lock:
             if self._store.scope_changes != self._contador:
                 with closing(self._store.database()) as con:
                     self._scope = auditoria.scope(con, self._audit_id)
+                    self.tunel = bool(self._audit_id) and auditoria.socks(con, self._audit_id)[1]
                 self._contador = self._store.scope_changes
-            return self._scope.status(ip)
+            return targets.Scope.OUT if self.tunel else self._scope.status(ip)
 
 
 class PortalStore:
@@ -249,7 +332,7 @@ class PortalStore:
         self.analysis_progress = {}
         # Servicios ya probados de la prueba de credenciales en curso; solo en memoria, como el análisis.
         self.credential_progress = {}
-        # Direcciones ya consultadas del descubrimiento en curso; solo en memoria, como el análisis.
+        # Direcciones ya consultadas de cada descubrimiento en curso, por su id; solo en memoria, como el análisis.
         self.discovery_progress = {}
         # Preset y trozo en curso de cada escaneo Nmap activo; solo en memoria, como el análisis.
         self.scan_progress = {}
@@ -795,7 +878,7 @@ class PortalStore:
 
     def audits(self):
         with self.lock, closing(self.database()) as con:
-            return auditoria.audits(con)
+            return [_con_bloqueos(a) for a in auditoria.audits(con)]
 
     def paquete_ia(self, audit_id):
         """Lo recogido de los servicios en alcance de una ficha, para priorizar con IA (solo lee la base y los Nmap guardados)."""
@@ -809,7 +892,38 @@ class PortalStore:
             raise ValueError("Carga inválida")
         with self.lock, closing(self.database()) as con:
             audit_id = auditoria.create_audit(con, payload.get("nombre"), payload.get("incluir", ""), payload.get("excluir", ""))
-            return next(a for a in auditoria.audits(con) if a["id"] == audit_id)
+            return _con_bloqueos(next(a for a in auditoria.audits(con) if a["id"] == audit_id))
+
+    def set_audit_socks(self, audit_id, payload):
+        """Activa, desactiva o cambia la salida SOCKS de la ficha. Vale para lo que se lance desde ahora."""
+        if not isinstance(payload, dict):
+            raise ValueError("Carga inválida")
+        with self.lock:
+            with closing(self.database()) as con:
+                auditoria.set_socks(con, audit_id, payload.get("direccion"), payload.get("activo"))
+                owners = auditoria.audits_by_execution(con)
+                saved = _con_bloqueos(next(a for a in auditoria.audits(con) if a["id"] == audit_id))
+            self.scope_changes += 1   # lo que vigila el alcance en vivo (Nmap, DNS, favicon) relee también la salida
+            # La salida se lee al lanzar el motor: lo que espera en cola toma la nueva, lo que ya corre no.
+            running = [meta["nombre"] for job_id, meta in self.jobs.items()
+                       if owners.get(job_id) == audit_id and meta["estado"] in ("en_curso", "deteniendo")]
+        if running:
+            saved["aviso"] = ("Las capturas en marcha (" + ", ".join(running) + ") siguen con la salida con la que "
+                              "empezaron; el cambio vale para las siguientes.")
+        return saved
+
+    def socks_status(self, audit_id):
+        """Estado de la salida SOCKS: desactivada, conectada o sin_conexion. Solo saluda a la puerta: no pide destino."""
+        with self.lock, closing(self.database()) as con:
+            direccion, activo = auditoria.socks(con, audit_id)
+        return {"activo": activo, "direccion": direccion, "estado": _socks_saludo(direccion) if activo else "desactivada"}
+
+    def socks_probe(self, payload):
+        """«Probar» del diálogo: saluda a una puerta escrita, sin guardarla. No pide destino ni toca la ficha."""
+        if not isinstance(payload, dict):
+            raise ValueError("Carga inválida")
+        texto = socks.texto(socks.direccion(payload.get("direccion")))   # ValueError (400) si no es de este equipo
+        return {"direccion": texto, "estado": _socks_saludo(texto)}
 
     def update_audit(self, audit_id, payload):
         if not isinstance(payload, dict):
@@ -842,7 +956,7 @@ class PortalStore:
                     print(f"Error del portal: no se pudo recalcular {job_id} con el alcance nuevo: {exc}", file=sys.stderr)
                     meta["grupos"] = None
             with closing(self.database()) as con:
-                saved = next(a for a in auditoria.audits(con) if a["id"] == audit_id)
+                saved = _con_bloqueos(next(a for a in auditoria.audits(con) if a["id"] == audit_id))
             if unwarned:
                 # La ficha está guardada: es un aviso junto a ella, no un error (como en delete()).
                 saved["aviso"] = ("El alcance se guardó, pero no se pudo pasar a las capturas en marcha: "
@@ -953,6 +1067,8 @@ class PortalStore:
                     "estado": "capturada" if captured else row.get("estado", group["estado"] if group["estado"] == "en_curso" else "pendiente"),
                     "error": "" if captured else gowitness.find_error(errors, target["url"]) or row.get("error", ""),
                     "imagen": f"/api/jobs/{job_id}/image/{index}/{number}" if captured else "",
+                    # Contestó con un error HTTP y sin página: sin imagen, pero no es una incidencia (report.collect_group).
+                    "sin_pagina": not captured and bool(row.get("sin_pagina")),
                     "bloqueos": row.get("bloqueos") or [],
                 })
             response["grupos"].append({
@@ -966,8 +1082,6 @@ class PortalStore:
             response["prioridades"] = auditoria.priorities(con, job_id)
             response["credenciales"] = auditoria.credential_status(con, job_id)
             response["credenciales_resultados"] = auditoria.credential_results(con, job_id)
-            response["descubrimiento"] = auditoria.discovery_status(con, job_id)
-            response["descubrimiento_resultados"] = auditoria.discovery_results(con, job_id)
             response["version"] = auditoria.version_status(con, job_id)
             response["versiones"] = auditoria.version_readings(con, job_id)
             response["vuln"] = auditoria.vuln_status(con, job_id)
@@ -976,15 +1090,12 @@ class PortalStore:
         with self.lock:
             progress = self.analysis_progress.get(job_id)
             progreso_c = self.credential_progress.get(job_id)
-            progreso_d = self.discovery_progress.get(job_id)
             progreso_v = self.version_progress.get(job_id)
             progreso_vuln = self.vuln_progress.get(job_id)
         if progress and response["analisis"] and response["analisis"]["estado"] in ACTIVE:
             response["analisis"]["progreso"] = progress
         if progreso_c and response["credenciales"] and response["credenciales"]["estado"] in ACTIVE:
             response["credenciales"]["progreso"] = progreso_c
-        if progreso_d and response["descubrimiento"] and response["descubrimiento"]["estado"] in ACTIVE:
-            response["descubrimiento"]["progreso"] = progreso_d
         if progreso_v and response["version"] and response["version"]["estado"] in ACTIVE:
             response["version"]["progreso"] = progreso_v
         if progreso_vuln and response["vuln"] and response["vuln"]["estado"] in ACTIVE:
@@ -1277,7 +1388,10 @@ class PortalStore:
                  for s in servicios if (found := gowitness.find_result(datos, s["url"]))]
         catalogo_favicones = favicones.cargar()
         vivo = _AlcanceVivo(self, audit_id)
-        items = [self._with_favicon(vivo, item, catalogo_favicones) for item in items]
+        # Con la salida por túnel no se trae el favicon (ver _AlcanceVivo); tampoco el de una captura que salió
+        # por el túnel, aunque se haya desactivado después. El resto de la detección sigue.
+        if not _capturada_por_tunel(root):
+            items = [self._with_favicon(vivo, item, catalogo_favicones) for item in items]
 
         generate = self._generator(engine, model, fingerprint.ESQUEMA)
 
@@ -1450,7 +1564,10 @@ class PortalStore:
                 estado = auditoria.credential_status(con, job_id)
                 if estado and estado["estado"] in ACTIVE:
                     raise Conflict("Ya hay una prueba de credenciales de esta ejecución en marcha.")
-                if not auditoria.scope(con, auditoria.audit_of(con, job_id)).include:
+                audit_id = auditoria.audit_of(con, job_id)
+                if bloqueo := _bloqueo_socks(con, audit_id, "credenciales"):
+                    raise Conflict(bloqueo)
+                if not auditoria.scope(con, audit_id).include:
                     raise Conflict("Define el alcance de la ficha antes de probar credenciales.")
                 test_id = auditoria.start_credential_test(con, job_id, {})
             self.pending.put(("credenciales", (job_id, test_id)))
@@ -1481,13 +1598,19 @@ class PortalStore:
             if not auditoria.begin_credential_test(con, test_id):
                 return  # se canceló en la cola, o otra la sustituyó
             audit_id = auditoria.audit_of(con, job_id)
+            if bloqueo := _bloqueo_socks(con, audit_id, "credenciales"):
+                # La salida se activó mientras esperaba: probaría desde este equipo, no por el túnel.
+                auditoria.set_state(con, test_id, "error", bloqueo)
+                return
             current = auditoria.scope(con, audit_id)
             observed = auditoria.observed_hosts(con, job_id)
             entradas = catalogo.entradas(con)
             lecturas = auditoria.version_readings(con, job_id)  # fingerprint afinado desde la captura
 
+        tunel = []   # la salida por túnel se activó a mitad
+
         def parar():
-            if self.closing:
+            if self.closing or tunel:
                 return True
             with closing(self.database()) as con:
                 estado = auditoria.credential_status(con, job_id)
@@ -1501,6 +1624,9 @@ class PortalStore:
             # El alcance se recomprueba EN VIVO justo antes de conectar: una exclusión a mitad gana.
             with closing(self.database()) as con:
                 vigente = auditoria.scope(con, audit_id)
+                if bloqueo := _bloqueo_socks(con, audit_id, "credenciales"):
+                    tunel.append(bloqueo)
+                    raise ValueError(bloqueo)
             if vigente.status(ip) != vigente.IN:
                 raise ValueError("fuera de alcance")
             return probador.probar(ip, objetivo)
@@ -1512,10 +1638,14 @@ class PortalStore:
                 for servicio in activo["servicios"]:
                     servicio["lecturas"] = lecturas.get(f"{activo['ip']}:{servicio['puerto']}", [])
             rows = credenciales.probar_activos(hosts, entradas, probar, parar=parar, avance=avance, pausa=lambda: time.sleep(1))
+            if tunel:
+                raise credenciales.Interrumpido()
             state, error = "completa", ""
         except credenciales.Interrumpido:
             state = "interrumpida"
             error = "El portal se cerró antes de terminar." if self.closing else "Detenido desde el portal antes de terminar."
+            if tunel:
+                state, error = "error", SOCKS_BLOQUEA_CREDENCIALES
         except Exception as exc:
             print(f"Error del portal: no se pudo probar credenciales en {job_id}: {exc}", file=sys.stderr)
             state = "error"
@@ -1530,8 +1660,8 @@ class PortalStore:
                 auditoria.set_state(con, test_id, state, error)
 
     def networks(self):
-        """Subredes de este equipo, para proponerlas como alcance. Solo mira las interfaces locales."""
-        return {"redes": redes.detectar()}
+        """Subredes de este equipo y lo que alcanza por su VPN, para proponerlo como alcance. No conecta con nada."""
+        return redes.detectar_todo()
 
     def add_credential(self, payload):
         """Añade una credencial de fábrica al catálogo compartido y lo recarga. Solo lee del payload."""
@@ -1595,12 +1725,17 @@ class PortalStore:
         rangos = payload.get("rangos", [])
         if not isinstance(rangos, list):
             raise ValueError("Rangos inválidos")
+        nombre = text_field(payload.get("nombre", ""), "Nombre del escaneo", 120).strip()
+        # Las opciones de la captura que sigue al escaneo (las mismas que al importar); se validan ya, no al terminar.
+        captura = options_from(payload.get("captura", {}))
         with self.lock:
             if self.closing:
                 raise Conflict("El portal se está cerrando")
             with closing(self.database()) as con:
                 if not auditoria.audit_exists(con, audit_id):
                     raise ValueError("Elige una ficha de cliente existente")
+                if bloqueo := _bloqueo_socks(con, audit_id, "nmap"):
+                    raise Conflict(bloqueo)
                 scope = auditoria.scope(con, audit_id)
             if not scope.include:
                 raise Conflict("Define el alcance de la ficha antes de escanear.")
@@ -1612,9 +1747,9 @@ class PortalStore:
                 escaneo.find_nmap(self.nmap_option)
             except ValueError as exc:
                 raise Conflict(str(exc)) from exc
-            options = {"rangos": [str(red) for red in objetivos], "presets": presets, "capturar": capturar}
+            options = {"rangos": [str(red) for red in objetivos], "presets": presets, "capturar": capturar, "captura": captura}
             with closing(self.database()) as con:
-                scan_id = auditoria.start_scan(con, audit_id, options)
+                scan_id = auditoria.start_scan(con, audit_id, options, nombre=nombre)
             self.pending.put(("escaneo", (scan_id, audit_id)))
         return self._scan_detail(scan_id)
 
@@ -1640,6 +1775,27 @@ class PortalStore:
         except ValueError as exc:
             nmap = {"ok": False, "error": str(exc)}
         return {"escaneos": filas, "nmap": nmap}
+
+    def scan_xml(self, scan_id):
+        """El Nmap XML que importó el escaneo, para descargarlo: (bytes, nombre de fichero, tipo).
+
+        Son las copias que guardó su importación (lo que de verdad entró en la ficha): un fichero suelto si es uno
+        solo, un .zip si hubo varios trozos o perfiles. Sin importación (o ya borrada), FileNotFoundError."""
+        with self.lock, closing(self.database()) as con:
+            fila = con.execute("SELECT nombre, opciones FROM ejecucion WHERE id = ? AND tipo = 'escaneo'",
+                               (scan_id,)).fetchone()
+        import_id = json.loads(fila["opciones"]).get("importacion") if fila else None
+        entradas = sorted((self.directory(import_id) / "entradas").glob("nmap-*.txt")) if import_id else []
+        if not entradas:
+            raise FileNotFoundError("Este escaneo no tiene un Nmap importado que descargar")
+        base = re.sub(r"[^A-Za-z0-9._-]+", "-", fila["nombre"] or "").strip("-.")[:80] or "escaneo"
+        if len(entradas) == 1:
+            return entradas[0].read_bytes(), base + ".xml", "application/xml"
+        paquete = io.BytesIO()
+        with zipfile.ZipFile(paquete, "w", zipfile.ZIP_DEFLATED) as zipf:
+            for ruta in entradas:
+                zipf.writestr(ruta.stem + ".xml", ruta.read_bytes())
+        return paquete.getvalue(), base + ".zip", "application/zip"
 
     def scan_summary(self, audit_id, rangos, presets):
         """Lo que se va a lanzar con esa elección (IP en alcance, trozos, tiempo, aviso); no se conecta con nada."""
@@ -1687,6 +1843,10 @@ class PortalStore:
                 return
             if not auditoria.begin_scan(con, scan_id):
                 return  # se canceló en la cola
+            if bloqueo := _bloqueo_socks(con, audit_id, "nmap"):
+                # La salida se activó mientras esperaba: Nmap saldría desde este equipo, no por el túnel.
+                auditoria.set_state(con, scan_id, "error", bloqueo)
+                return
             fila = con.execute("SELECT opciones FROM ejecucion WHERE id = ?", (scan_id,)).fetchone()
         opciones = json.loads(fila["opciones"])
         rangos, presets, capturar = opciones["rangos"], opciones["presets"], opciones["capturar"]
@@ -1704,6 +1864,7 @@ class PortalStore:
         registro = []         # una entrada por trozo/preset para escaneo.json
         hubo_error = False
         alcance_ilegible = False
+        tunel = False         # la salida por túnel se activó a mitad
         parada_final = None   # "usuario" o "cierre" si el escaneo se detiene a medias
         parada = {"motivo": None}
         salir = False
@@ -1721,6 +1882,11 @@ class PortalStore:
                         print(f"Error del portal: no se pudo leer el alcance del escaneo {scan_id}: {exc}",
                               file=sys.stderr)
                         alcance_ilegible, salir = True, True
+                        break
+                    with closing(self.database()) as con:
+                        tunel = bool(_bloqueo_socks(con, audit_id, "nmap"))
+                    if tunel:
+                        salir = True  # no se lanza más Nmap desde este equipo
                         break
                     dentro, excluidas = escaneo.objetivos_del_trozo(bloque, scope)
                     if not dentro:
@@ -1746,6 +1912,10 @@ class PortalStore:
                         if self.scope_changes != _contador:
                             try:
                                 nuevo = leer_scope()
+                                with closing(self.database()) as con:
+                                    if _bloqueo_socks(con, audit_id, "nmap"):
+                                        parada["motivo"] = "tunel"
+                                        return True
                             except Exception:
                                 parada["motivo"] = "alcance-ilegible"
                                 return True
@@ -1764,7 +1934,9 @@ class PortalStore:
                         motivo = parada["motivo"]
                         if motivo == "alcance":
                             continue  # mismo trozo con el alcance nuevo (sin la IP que salió)
-                        if motivo == "alcance-ilegible":
+                        if motivo == "tunel":
+                            tunel = True
+                        elif motivo == "alcance-ilegible":
                             alcance_ilegible = True
                         else:
                             parada_final = motivo  # "usuario" o "cierre"
@@ -1789,6 +1961,9 @@ class PortalStore:
         elif parada_final == "usuario":
             estado, error = (("parcial", "Escaneo detenido; se importó lo escaneado hasta la parada.")
                              if import_id else ("cancelada", "Se detuvo el escaneo antes de importar nada."))
+        elif tunel:
+            estado, error = (("parcial", "Se activó la salida por túnel a mitad; se importó lo escaneado.")
+                             if import_id else ("error", SOCKS_BLOQUEA_NMAP))
         elif alcance_ilegible:
             estado, error = (("parcial", "No se pudo leer el alcance a mitad; se importó lo escaneado.")
                              if import_id else ("error", "No se pudo leer el alcance de la ficha durante el escaneo."))
@@ -1814,8 +1989,9 @@ class PortalStore:
         se escribe solo al final, para que un fallo deje el escaneo reimportable al reabrir.
         """
         with closing(self.database()) as con:
-            presets = json.loads(con.execute("SELECT opciones FROM ejecucion WHERE id = ?",
-                                             (scan_id,)).fetchone()["opciones"]).get("presets", [])
+            fila = con.execute("SELECT nombre, opciones FROM ejecucion WHERE id = ?", (scan_id,)).fetchone()
+        opciones_escaneo = json.loads(fila["opciones"])
+        presets = opciones_escaneo.get("presets", [])
         puertos = escaneo.puertos_sondeados(presets) if presets else None
         import_id = uuid.uuid4().hex
         import_dir = self.directory(import_id)
@@ -1829,9 +2005,10 @@ class PortalStore:
                 paths.append(destino)
             hosts = escaneo.limpiar_hosts(parser.merge([parser.parse_file(path) for path in paths]),
                                           puertos_sondeados=puertos)
-            opciones = options_from({})
+            # Las opciones de captura elegidas al lanzar el escaneo (los escaneos anteriores no las traen: por defecto).
+            opciones = options_from(opciones_escaneo.get("captura") or {})
             stamp = now()
-            nombre = f"Escaneo Nmap · {stamp}"
+            nombre = fila["nombre"] or f"Escaneo Nmap · {stamp}"  # la importación lleva el nombre que se dio al escaneo
             with self.imports, closing(self.database()) as con:
                 auditoria.import_nmap(con, audit_id, import_id, nombre, hosts, paths, self.root, stamp,
                                       {"archivos": [path.name for path in paths], "captura": opciones})
@@ -1861,59 +2038,144 @@ class PortalStore:
                 shutil.rmtree(import_dir, ignore_errors=True)
             raise
 
-    def discover(self, job_id, payload=None):
-        """Encola el descubrimiento DNS de los hosts en alcance; solo lee la base al encolar."""
-        modo = payload.get("modo", "nombres") if isinstance(payload, dict) else "nombres"
-        if modo not in descubrimiento.MODES:
-            raise ValueError(f"Modo de descubrimiento desconocido: {modo}")
-        with self.lock:
-            meta = self._meta(job_id)
-            if self.closing or meta["estado"] in ACTIVE:
-                raise Conflict("Espera a que termine la captura antes de descubrir.")
-            with closing(self.database()) as con:
-                estado = auditoria.discovery_status(con, job_id)
-                if estado and estado["estado"] in ACTIVE:
-                    raise Conflict("Ya hay un descubrimiento de esta ejecución en marcha.")
-                if not auditoria.scope(con, auditoria.audit_of(con, job_id)).include:
-                    raise Conflict("Define el alcance de la ficha antes de descubrir.")
-                disc_id = auditoria.start_discovery(con, job_id, {"modo": modo})
-            self.pending.put(("descubrimiento", (job_id, disc_id, modo)))
-        return self.detail(job_id)
+    # -- DNS de la ficha: sus rangos y lo descubierto (docs/CONTRATOS.md 0.3) ------------------------------------
 
-    def stop_discovery(self, job_id):
-        with self.lock:
-            self._meta(job_id)
-            with closing(self.database()) as con:
-                if auditoria.stop_discovery(con, job_id) is None:
-                    raise Conflict("Esta ejecución no tiene un descubrimiento en marcha.")
-        return self.detail(job_id)
-
-    def _run_discovery(self, job_id, disc_id, modo):
+    @staticmethod
+    def _pagina(filas, pagina, tam=DNS_PAGINA):
+        """Un trozo de `filas` para la tabla: la página pedida (de 1 en adelante), recortada a las que hay."""
+        paginas = max(1, -(-len(filas) // tam))
         try:
-            self._discover(job_id, disc_id, modo)
+            pagina = min(max(1, int(pagina)), paginas)
+        except (TypeError, ValueError):
+            pagina = 1
+        return {"filas": filas[(pagina - 1) * tam:pagina * tam], "total": len(filas), "pagina": pagina, "paginas": paginas}
+
+    def dns(self, audit_id, consulta=None):
+        """La pestaña DNS: estado del último descubrimiento, rangos de la ficha y lo encontrado, paginados.
+
+        `consulta`: `rp` (página de rangos) y `hp` (página de lo encontrado). Solo lee la base."""
+        consulta = consulta or {}
+        with closing(self.database()) as con:
+            if not auditoria.audit_exists(con, audit_id):
+                raise FileNotFoundError("Ficha no encontrada")
+            # Normalizadas como las juzga el alcance (una IPv6 mapeada es su IPv4), para que el rango de cada IP case.
+            reglas = [(str(targets.Scope([cidr]).include[0]), motivo)
+                      for cidr, motivo in auditoria.include_rules(con, audit_id)]
+            nombres = auditoria.asset_names(con, audit_id)
+            estado = auditoria.discovery_of(con, audit_id)
+            resultados = auditoria.discovery_results(con, audit_id)
+        # El rango de cada IP como en el resto del portal: el más específico.
+        resolver = targets.SubnetResolver([cidr for cidr, _ in reglas])
+        activos, con_nombre = {}, {}
+        for ip, lista in nombres.items():
+            rango = resolver.resolve(ip)[0]
+            activos[rango] = activos.get(rango, 0) + 1
+            con_nombre[rango] = con_nombre.get(rango, 0) + bool(lista)
+        rangos = [{"cidr": cidr, "motivo": motivo, "direcciones": ipaddress.ip_network(cidr, strict=False).num_addresses,
+                   "activos": activos.get(cidr, 0), "con_nombre": con_nombre.get(cidr, 0)} for cidr, motivo in reglas]
+        if estado and estado["estado"] in ACTIVE:
+            with self.lock:
+                progreso = self.discovery_progress.get(estado["id"])
+            if progreso:
+                estado["progreso"] = progreso
+        return {"descubrimiento": estado, "servidor_sugerido": (estado or {}).get("opciones", {}).get("servidor", ""),
+                "rangos": self._pagina(rangos, consulta.get("rp", 1)),
+                "resultados": self._pagina(resultados, consulta.get("hp", 1))}
+
+    def dns_lanzar(self, audit_id, payload):
+        """Encola un descubrimiento DNS de la ficha, `nombres` o `servidores`, sobre sus rangos (`rangos`, vacío =
+        todos). Solo lee la base al encolar."""
+        if not isinstance(payload, dict):
+            raise ValueError("Carga inválida")
+        modo = payload.get("modo")
+        if modo not in descubrimiento.MODES:
+            raise ValueError(f"Modo de descubrimiento desconocido: {str(modo)[:40]}")
+        servidor = payload.get("servidor") if modo == "nombres" else None
+        servidor = descubrimiento.check_server(servidor) if servidor and str(servidor).strip() else None
+        tcp = payload.get("tcp", False)
+        if not isinstance(tcp, bool):
+            raise ValueError("«tcp» va como verdadero o falso")
+        espera = _espera_dns(payload.get("espera", 0))
+        if tcp and modo == "nombres" and servidor is None:
+            raise ValueError(descubrimiento.SIN_SERVIDOR_TCP)
+        with self.lock:
+            if self.closing:
+                raise Conflict("El portal se está cerrando.")
+            with closing(self.database()) as con:
+                if not auditoria.audit_exists(con, audit_id):
+                    raise FileNotFoundError("Ficha no encontrada")
+                if bloqueo := _bloqueo_socks(con, audit_id, "dns"):
+                    raise Conflict(bloqueo)
+                estado = auditoria.discovery_of(con, audit_id)
+                if estado and estado["estado"] in ACTIVE:
+                    raise Conflict("Ya hay un descubrimiento DNS de esta ficha en marcha.")
+                alcance = auditoria.scope(con, audit_id)
+                if not alcance.include:
+                    raise Conflict("Define el alcance de la ficha antes de descubrir.")
+                # Preguntar a un servidor DNS es conectar con él: tiene que estar en alcance (se recomprueba en cada consulta).
+                if servidor and alcance.status(servidor) != alcance.IN:
+                    raise Conflict(f"El servidor DNS {servidor} no está en el alcance de la ficha.")
+                reglas = {str(red) for red in alcance.include}
+                pedidos = payload.get("rangos") or sorted(reglas)
+                if not isinstance(pedidos, list):
+                    raise ValueError("Lista de rangos inválida")
+                rangos = []
+                for texto in pedidos:
+                    try:
+                        red = str(targets.Scope([str(texto)]).include[0])
+                    except ValueError:
+                        raise ValueError(f"Rango inválido: {str(texto)[:60]}") from None
+                    if red not in reglas:
+                        raise ValueError(f"El rango {red} no es un rango autorizado de la ficha.")
+                    rangos.append(red)
+                rangos = list(dict.fromkeys(rangos))
+                descubrimiento.check_size(rangos)  # el límite se avisa ya, sin enumerar las direcciones
+                opciones = ({"modo": modo, "rangos": rangos} | ({"servidor": servidor} if servidor else {})
+                            | ({"tcp": True} if tcp else {}) | ({"espera": espera} if espera else {}))
+                nombre = (f"DNS inverso · {len(rangos)} rango(s)" if modo == "nombres"
+                          else f"Servidores DNS · {len(rangos)} rango(s)")
+                disc_id = auditoria.start_discovery(con, audit_id, opciones, nombre)
+                estado = auditoria.discovery_of(con, audit_id)
+            self.pending.put(("descubrimiento", (audit_id, disc_id)))
+        return {"descubrimiento": estado}
+
+    def dns_detener(self, audit_id):
+        with self.lock, closing(self.database()) as con:
+            if not auditoria.audit_exists(con, audit_id):
+                raise FileNotFoundError("Ficha no encontrada")
+            if auditoria.stop_discovery(con, audit_id) is None:
+                raise Conflict("Esta ficha no tiene un descubrimiento DNS en marcha.")
+            return {"descubrimiento": auditoria.discovery_of(con, audit_id)}
+
+    def _run_discovery(self, audit_id, disc_id):
+        try:
+            self._discover(audit_id, disc_id)
         except Exception as exc:
-            print(f"Error del portal: no se pudo completar el descubrimiento de {job_id}: {exc}", file=sys.stderr)
+            print(f"Error del portal: no se pudo completar el descubrimiento {disc_id}: {exc}", file=sys.stderr)
             try:
                 with closing(self.database()) as con:
                     auditoria.set_state(con, disc_id, "error",
                                         "No se pudo completar el descubrimiento. Consulta la terminal del portal.")
             except Exception as again:
-                print(f"Error del portal: no se pudo cerrar el descubrimiento de {job_id}: {again}", file=sys.stderr)
+                print(f"Error del portal: no se pudo cerrar el descubrimiento {disc_id}: {again}", file=sys.stderr)
 
-    def _discover(self, job_id, disc_id, modo):
+    def _discover(self, audit_id, disc_id):
         with closing(self.database()) as con:
             if not auditoria.begin_discovery(con, disc_id):
-                return  # se canceló en la cola, o otro lo sustituyó
-            audit_id = auditoria.audit_of(con, job_id)
-            alcance = auditoria.scope(con, audit_id)
+                return  # se canceló en la cola
+            if bloqueo := _bloqueo_socks(con, audit_id, "dns"):
+                # La salida se activó mientras esperaba: preguntaría desde este equipo, no por el túnel.
+                auditoria.set_state(con, disc_id, "error", bloqueo)
+                return
+            opciones = auditoria.discovery_status(con, disc_id)["opciones"]
+        modo, tcp = opciones["modo"], bool(opciones.get("tcp"))
         vivo = _AlcanceVivo(self, audit_id)
-
         detenido = threading.Event()
 
         def parar():
             if not self.closing:
                 with closing(self.database()) as con:
-                    estado = auditoria.discovery_status(con, job_id)
+                    estado = auditoria.discovery_status(con, disc_id)
                 if estado is not None and estado["estado"] != "deteniendo":
                     return False
             detenido.set()
@@ -1921,29 +2183,183 @@ class PortalStore:
 
         def avance(hechas, total):
             with self.lock:
-                self.discovery_progress[job_id] = {"hechas": hechas, "total": total}
+                self.discovery_progress[disc_id] = {"hechas": hechas, "total": total}
 
         try:
-            direcciones = descubrimiento.expand([str(n) for n in alcance.include])
-            filas = descubrimiento.sweep(direcciones, modo, self.dns_dominio, scope=vivo, stop=parar, progress=avance)
-            rows = [fila | {"modo": modo} for fila in filas]
+            direcciones = descubrimiento.expand(opciones.get("rangos", []))
+            filas = descubrimiento.sweep(direcciones, modo, self.dns_dominio, scope=vivo, server=opciones.get("servidor"),
+                                         delay=opciones.get("espera", 0.0), tcp=tcp, stop=parar, progress=avance)
+            rows = [fila | {"modo": modo, "protocolo": "tcp" if tcp else "udp"} for fila in filas]
             state, error = "completa", ""
-            if detenido.is_set():
-                # sweep no lanza al parar: devuelve lo consultado hasta ahí. A medias no sustituye al anterior.
+            if vivo.tunel:
+                # La salida se activó a mitad: lo consultado a medias no se guarda.
+                rows, state, error = [], "error", SOCKS_BLOQUEA_DNS
+            elif detenido.is_set():
+                # sweep no lanza al parar: devuelve lo consultado hasta ahí. A medias no se guarda.
                 state = "interrumpida"
                 error = "El portal se cerró antes de terminar." if self.closing else "Detenido desde el portal antes de terminar."
         except Exception as exc:
-            print(f"Error del portal: no se pudo descubrir en {job_id}: {exc}", file=sys.stderr)
+            print(f"Error del portal: no se pudo descubrir en {disc_id}: {exc}", file=sys.stderr)
             rows, state = [], "error"
             error = str(exc) if isinstance(exc, ValueError) else "No se pudo completar el descubrimiento. Consulta la terminal del portal."
         finally:
             with self.lock:
-                self.discovery_progress.pop(job_id, None)
+                self.discovery_progress.pop(disc_id, None)
         with closing(self.database()) as con:
             if state == "completa":
                 auditoria.finish_discovery(con, disc_id, rows)
             else:
                 auditoria.set_state(con, disc_id, state, error)
+
+    # -- consultas LDAP (logs para bofhound) -----------------------------------------------------------
+
+    def _ldap_detail(self, ldap_id):
+        with closing(self.database()) as con:
+            estado = auditoria.ldap_status(con, ldap_id)
+            audit_id = auditoria.audit_of(con, ldap_id)
+        if estado is None:
+            raise FileNotFoundError("Consulta LDAP no encontrada")
+        return {"id": ldap_id, "auditoria": audit_id, "estado": estado["estado"], "error": estado["error"]}
+
+    def ldap_consultas(self, audit_id):
+        """Las consultas LDAP de la ficha, los DC que se proponen (IP en alcance con 636/tcp) y el aviso del certificado."""
+        with self.lock, closing(self.database()) as con:
+            if not auditoria.audit_exists(con, audit_id):
+                raise ValueError("Elige una ficha de cliente existente")
+            filas = auditoria.ldap_runs(con, audit_id)
+            dcs = auditoria.ips_con_puerto(con, audit_id, ldap.PUERTO)
+        return {"consultas": filas, "controladores": dcs, "aviso_certificado": AVISO_CERT_LDAP}
+
+    def importar_ldap(self, audit_id, payload):
+        """Sube a la ficha un log de ldapsearch hecho fuera (sin conectar con nadie)."""
+        if not isinstance(payload, dict):
+            raise ValueError("Carga inválida")
+        nombre = text_field(payload.get("nombre", ""), "Nombre del fichero", 120).strip() or "ldap.log"
+        contenido = payload.get("contenido", "")
+        if not isinstance(contenido, str) or not contenido.strip():
+            raise ValueError("El log va vacío.")
+        datos = contenido.encode("utf-8")
+        ldap.validar_log(datos)   # ValueError -> 400
+        with self.lock, closing(self.database()) as con:
+            if not auditoria.audit_exists(con, audit_id):
+                raise ValueError("Elige una ficha de cliente existente")
+            ldap_id = auditoria.import_ldap_log(con, audit_id, nombre, datos, self.root)
+        return self._ldap_detail(ldap_id)
+
+    def ldap_biblioteca(self):
+        """La biblioteca de consultas CRTO para rellenar la consulta interactiva (plantillas editables)."""
+        return {"biblioteca": ldap_biblioteca.biblioteca()}
+
+    def buscar_ldap(self, audit_id, payload):
+        """Consulta LDAP interactiva a medida: la ejecuta YA (no es un trabajo en cola) y devuelve las filas para
+        mostrarlas en pantalla. Si hubo objetos, guarda el log en formato ldapsearch para descargarlo desde la ficha.
+
+        La contraseña vive solo en una variable local durante la llamada: nunca se guarda, registra ni devuelve.
+        El alcance se comprueba al pedir y se recomprueba en vivo justo antes de abrir el socket. Con la salida SOCKS de
+        la ficha activada sale por el túnel, nunca directa.
+        """
+        if not isinstance(payload, dict):
+            raise ValueError("Carga inválida")
+        dc = text_field(payload.get("dc", ""), "Controlador de dominio", 100).strip()
+        try:
+            ipaddress.ip_address(dc)
+        except ValueError:
+            raise Conflict("El controlador de dominio tiene que ser una IP (no un nombre): se conecta a la IP que "
+                           "está en alcance, sin volver a resolver.") from None
+        usuario = text_field(payload.get("usuario", ""), "Usuario", 256).strip()
+        if not usuario:
+            raise ValueError("Falta el usuario para la consulta LDAP.")
+        contrasena = payload.get("contrasena", "")
+        if not isinstance(contrasena, str) or not contrasena:
+            raise ValueError("Falta la contraseña para la consulta LDAP.")
+        filtro = text_field(payload.get("filtro", ""), "Filtro", 4096).strip()
+        if not filtro:
+            raise ValueError("Falta el filtro LDAP (por ejemplo, (objectClass=*)).")
+        atributos = _atributos_consulta(payload.get("atributos"))
+        # objectClass se garantiza en los atributos (sin él bofhound deja todo como «Unknown Objects» en Cerberus).
+        # Solo se omite si el operador lo quitó a mano y confirmó el aviso del navegador (omitir_objectclass).
+        omitir_objectclass = bool(payload.get("omitir_objectclass"))
+        scope = payload.get("scope", 2)
+        if scope not in (0, 1, 2):
+            raise ValueError("El ámbito tiene que ser base (0), un nivel (1) o subárbol (2).")
+        base = text_field(payload.get("base", ""), "Base de búsqueda", 500).strip()
+        puerto = payload.get("puerto", ldap.PUERTO)
+        if type(puerto) is not int or not 1 <= puerto <= 65535:   # type(): True también es int
+            raise ValueError("El puerto LDAP tiene que ser un número entre 1 y 65535.")
+        tls = payload.get("tls", True)
+        if not isinstance(tls, bool):
+            raise ValueError("Indica si la consulta LDAP va cifrada con TLS (sí o no).")
+
+        with self.lock:
+            if self.closing:
+                raise Conflict("El portal se está cerrando")
+            with closing(self.database()) as con:
+                if not auditoria.audit_exists(con, audit_id):
+                    raise ValueError("Elige una ficha de cliente existente")
+                alcance = auditoria.scope(con, audit_id)
+                salida_socks = auditoria.socks(con, audit_id)
+            if not alcance.include:
+                raise Conflict("Define el alcance de la ficha antes de consultar LDAP.")
+            if alcance.status(dc) != alcance.IN:
+                raise Conflict(f"El controlador de dominio {dc} no está en el alcance de la ficha.")
+
+        puerta, tunel = salida_socks
+        conectar = None
+        if tunel:
+            if _socks_saludo(puerta) != "conectada":
+                raise Conflict(SOCKS_CAIDO_LDAP)
+            conectar = socks.conector(socks.direccion(puerta))   # pide a la puerta la IP comprobada
+
+        def comprobar(ip):
+            # No vale _AlcanceVivo: es para quien conecta directo y con túnel no deja pasar nada.
+            with closing(self.database()) as con:
+                if auditoria.socks(con, audit_id) != salida_socks:
+                    raise ldap.FueraDeAlcance(SOCKS_CAMBIO_LDAP)
+                vigente = auditoria.scope(con, audit_id)
+            if vigente.status(ip) != targets.Scope.IN:
+                raise ldap.FueraDeAlcance(f"{ip} dejó de estar en alcance: no se conectó.")
+
+        avisos = []
+        salida = io.StringIO()
+        # La llamada de red va FUERA del cerrojo del portal: no congela el resto mientras dura la consulta.
+        try:
+            res = ldap.buscar(dc, usuario, contrasena, filtro=filtro, atributos=atributos, scope=scope,
+                              base=(base or None), comprobar=comprobar, conectar=conectar, tls=tls, puerto=puerto,
+                              salida=salida, aviso=avisos.append, incluir_objectclass=not omitir_objectclass)
+        except ldap.FueraDeAlcance as exc:
+            raise Conflict(str(exc)) from None
+        except ldap.LdapError as exc:
+            raise Conflict(str(exc)) from None
+        finally:
+            contrasena = None   # fuera de memoria pase lo que pase
+
+        # Si hubo objetos, el log se guarda como una ejecución `ldap` (igual que un log importado); sin objetos no
+        # hay log válido que guardar. Si no se puede guardar, la consulta se devuelve igual.
+        log = salida.getvalue()
+        ldap_id = None
+        if res["objetos"] > 0:
+            try:
+                ldap.validar_log(log.encode("utf-8"))
+                with self.lock, closing(self.database()) as con:
+                    ldap_id = auditoria.import_ldap_log(
+                        con, audit_id, "ldap-consulta.log", log.encode("utf-8"), self.root,
+                        consulta={"dc": dc, "usuario": usuario, "puerto": puerto, "tls": tls, "filtro": filtro,
+                                  "total": res["objetos"]})
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                print(f"Error del portal: no se pudo guardar la consulta LDAP a medida: {type(exc).__name__}",
+                      file=sys.stderr)
+        return {"dns_host": res["dns_host"], "base": res["base"], "scope": res["scope"], "filtro": res["filtro"],
+                "objetos": res["objetos"], "referencias": res["referencias"], "truncado": res["truncado"],
+                "sin_criticidad": res["sin_criticidad"], "avisos": avisos[:20], "filas": res["filas"],
+                "ldap_id": ldap_id}
+
+    def ldap_descarga(self, ldap_id):
+        """(bytes, nombre) del log guardado de una consulta LDAP."""
+        with closing(self.database()) as con:
+            ruta = auditoria.ldap_log(con, ldap_id, self.root)
+        if ruta is None or not ruta.is_file():
+            raise FileNotFoundError("Log de la consulta LDAP no encontrado")
+        return ruta.read_bytes(), f"ldap-{ldap_id[:8]}.log"
 
     def cancel(self, job_id):
         with self.lock:
@@ -2008,7 +2424,8 @@ class PortalStore:
                 # podría quedar en su carpeta el alcance de un cambio anterior, ya caducado.
                 try:
                     with closing(self.database()) as con:
-                        scope = auditoria.scope(con, auditoria.audits_by_execution(con).get(job_id))
+                        audit_id = auditoria.audits_by_execution(con).get(job_id)
+                        scope = auditoria.scope(con, audit_id)
                     written = self._live_scope(job_id, scope)
                 except Exception as exc:
                     print(f"Error del portal: no se pudo leer el alcance vigente de {job_id}: {exc}", file=sys.stderr)
@@ -2019,9 +2436,26 @@ class PortalStore:
                     self._capture_state(job_id, "error", error)
                     meta.update(estado="error", error=error, fin=now())
                     continue
+                # La salida de la ficha, también la de ahora: un cambio hecho con la captura en cola vale.
+                # Si no se puede leer, no se lanza: no se sabe si debía salir por el túnel.
+                try:
+                    with closing(self.database()) as con:
+                        door, tunnel = auditoria.socks(con, audit_id) if audit_id else ("", False)
+                except Exception as exc:
+                    print(f"Error del portal: no se pudo leer la salida por túnel de {job_id}: {exc}", file=sys.stderr)
+                    self._capture_state(job_id, "error", SOCKS_ILEGIBLE)
+                    meta.update(estado="error", error=SOCKS_ILEGIBLE, fin=now())
+                    continue
                 # Dentro del bloqueo: una parada pedida justo ahora no queda pisada.
                 self._capture_state(job_id, "en_curso")
                 meta["estado"] = "en_curso"
+            # Fuera del bloqueo: el saludo puede tardar. El motor vuelve a saludar antes de cada pasada.
+            if tunnel and _socks_saludo(door) != "conectada":
+                print(f"Error del portal: {SOCKS_CAIDO} ({door})", file=sys.stderr)
+                with self.lock:
+                    self._capture_state(job_id, "error", SOCKS_CAIDO)
+                    meta.update(estado="error", error=SOCKS_CAIDO, fin=now())
+                continue
             directory = self.directory(job_id)
             command = [sys.executable, "-u", "-m", "keres", "capturar"]
             command += [str(p) for p in sorted((directory / "entradas").glob("nmap-*.txt"))]
@@ -2036,6 +2470,8 @@ class PortalStore:
                         "--delay", str(options["delay"]),
                         # Ejecuciones preparadas antes de existir estas opciones: valores por defecto.
                         "--driver", options.get("driver", gowitness.DRIVERS[0]), "--chrome", chrome]
+            if tunnel:
+                command += ["--socks", door]
             if not options.get("reintentar", True):
                 command.append("--sin-reintento")
             if options["por_servicio"]:
@@ -2349,6 +2785,13 @@ class PortalHandler(BaseHTTPRequestHandler):
                 if path == "/api/audits":
                     self.json(store.create_audit(payload), 201)
                     return
+                if path == "/api/socks-probar":
+                    self.json(store.socks_probe(payload))
+                    return
+                if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                        and parts[3] == "socks"):
+                    self.json(store.set_audit_socks(parts[2], payload))
+                    return
                 if path == "/api/catalogo":
                     self.json(store.add_credential(payload))
                     return
@@ -2371,9 +2814,24 @@ class PortalHandler(BaseHTTPRequestHandler):
                         raise ValueError("Carga inválida")
                     self.json(store.scan_summary(parts[2], payload.get("rangos", []), payload.get("presets", [])))
                     return
+                if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                        and parts[3] in ("dns", "dns-detener")):
+                    if parts[3] == "dns":
+                        self.json(store.dns_lanzar(parts[2], payload), 202)
+                    else:
+                        self.json(store.dns_detener(parts[2]))
+                    return
                 if (len(parts) == 4 and parts[:2] == ["api", "escaneos"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
                         and parts[3] == "detener"):
                     self.json(store.stop_scan(parts[2]))
+                    return
+                if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                        and parts[3] == "ldap-importar"):
+                    self.json(store.importar_ldap(parts[2], payload), 201)
+                    return
+                if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                        and parts[3] == "ldap-consulta"):
+                    self.json(store.buscar_ldap(parts[2], payload))
                     return
                 if len(parts) == 4 and parts[:2] == ["api", "jobs"]:
                     if parts[3] == "start":
@@ -2394,17 +2852,11 @@ class PortalHandler(BaseHTTPRequestHandler):
                     if parts[3] == "detener-credenciales":
                         self.json(store.stop_credentials(parts[2]))
                         return
-                    if parts[3] == "descubrir":
-                        self.json(store.discover(parts[2], payload), 202)
-                        return
                     if parts[3] == "cruzar-vulnerabilidades":
                         self.json(store.cross_vulns(parts[2], payload), 202)
                         return
                     if parts[3] == "detener-vulnerabilidades":
                         self.json(store.stop_vulns(parts[2]))
-                        return
-                    if parts[3] == "detener-descubrimiento":
-                        self.json(store.stop_discovery(parts[2]))
                         return
                     if parts[3] == "delete":
                         self.json(store.delete(parts[2]))
@@ -2421,12 +2873,38 @@ class PortalHandler(BaseHTTPRequestHandler):
             if path == "/api/jobs":
                 self.json(store.list())
                 return
+            if path == "/api/ldap-biblioteca":
+                self.json(store.ldap_biblioteca())
+                return
+            if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                    and parts[3] == "ldap"):
+                self.json(store.ldap_consultas(parts[2]))
+                return
+            if (len(parts) == 4 and parts[:2] == ["api", "ldap"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                    and parts[3] == "log"):
+                datos, nombre = store.ldap_descarga(parts[2])
+                self.send_bytes(200, datos, "text/plain; charset=utf-8", nombre)
+                return
             if path == "/api/audits":
                 self.json(store.audits())
                 return
             if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                    and parts[3] == "socks-estado"):
+                self.json(store.socks_status(parts[2]))
+                return
+            if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
                     and parts[3] == "escaneos"):
                 self.json(store.scans(parts[2]))
+                return
+            if (len(parts) == 4 and parts[:2] == ["api", "escaneos"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                    and parts[3] == "xml"):
+                datos, nombre, tipo = store.scan_xml(parts[2])
+                self.send_bytes(200, datos, tipo, nombre)
+                return
+            if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                    and parts[3] == "dns"):
+                consulta = {clave: valores[0] for clave, valores in parse_qs(urlsplit(self.path).query).items()}
+                self.json(store.dns(parts[2], consulta))
                 return
             if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
                     and parts[3] == "paquete-ia"):

@@ -13,7 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from keres import proxy, targets
+from keres import proxy, socks, targets
+from tests.fake_socks import falso
 
 
 class ReglaDePasoTests(unittest.TestCase):
@@ -629,6 +630,67 @@ class ServidorProxyTests(unittest.TestCase):
     def test_solo_escucha_en_local(self):
         servidor = self.arrancar()
         self.assertEqual(servidor._servidor.server_address[0], "127.0.0.1")
+
+    # --- Salida por túnel SOCKS ---
+
+    def puerta(self, **kwargs):
+        return falso(self, **kwargs)
+
+    def test_socks_en_alcance_va_por_la_puerta_con_la_ip(self):
+        eco = self.servidor_local("eco")
+        falso = self.puerta()
+        servidor = self.arrancar(conectar=socks.conector(falso.direccion))
+        conexion, cabecera = self.pedir(servidor, f"CONNECT 127.0.0.1:{eco.puerto} HTTP/1.1\r\n\r\n".encode())
+        self.assertTrue(cabecera.startswith("HTTP/1.1 200 "), cabecera)
+        conexion.sendall(b"hola")
+        self.assertEqual(conexion.recv(4), b"hola")
+        self.assertEqual(falso.conexiones(), [{"atyp": 1, "host": "127.0.0.1", "puerto": eco.puerto}])
+        self.assertEqual(self.lineas(), [])
+
+    def test_socks_lo_excluido_ni_saluda_a_la_puerta(self):
+        falso = self.puerta()
+        servidor = self.arrancar(conectar=socks.conector(falso.direccion))
+        for destino in (b"10.10.5.20:443", b"192.168.1.1:80"):
+            _, cabecera = self.pedir(servidor, b"CONNECT " + destino + b" HTTP/1.1\r\n\r\n")
+            self.assertTrue(cabecera.startswith("HTTP/1.1 403 "), cabecera)
+        self.assertEqual(falso.recibido, [])
+
+    def test_socks_un_nombre_llega_a_la_puerta_como_su_ip(self):
+        falso = self.puerta(reenviar=False)
+        servidor = self.arrancar(conectar=socks.conector(falso.direccion), resolver=resolvedor("10.10.5.20", "10.10.1.1"))
+        _, cabecera = self.pedir(servidor, b"CONNECT intranet.test:8443 HTTP/1.1\r\n\r\n")
+        self.assertTrue(cabecera.startswith("HTTP/1.1 200 "), cabecera)
+        self.assertEqual(falso.conexiones(), [{"atyp": 1, "host": "10.10.1.1", "puerto": 8443}])
+
+    def test_socks_lo_publico_tambien_va_por_la_puerta(self):
+        falso = self.puerta(reenviar=False)
+        servidor = self.arrancar(conectar=socks.conector(falso.direccion))
+        _, cabecera = self.pedir(servidor, b"CONNECT 8.8.4.4:443 HTTP/1.1\r\n\r\n")
+        self.assertTrue(cabecera.startswith("HTTP/1.1 200 "), cabecera)
+        self.assertEqual(falso.conexiones(), [{"atyp": 1, "host": "8.8.4.4", "puerto": 443}])
+
+    def test_socks_puerta_caida_502_y_fallo_tunel_sin_conectar_directo(self):
+        caida = self.puerta(saludo="cerrar")
+        with mock.patch("socket.create_connection", wraps=socket.create_connection) as directo:
+            servidor = self.arrancar(conectar=socks.conector(caida.direccion))
+            _, cabecera = self.pedir(servidor, b"CONNECT 10.10.1.1:443 HTTP/1.1\r\n\r\n")
+        self.assertTrue(cabecera.startswith("HTTP/1.1 502 "), cabecera)
+        self.assertEqual(self.lineas(), [{"destino": "10.10.1.1:443", "ip": "10.10.1.1", "puerto": 443, "fallo": "tunel"}])
+        # Solo se intentó la puerta: nunca el objetivo.
+        self.assertTrue(directo.call_args_list)
+        for llamada in directo.call_args_list:
+            self.assertEqual(llamada.args[0][0], "127.0.0.1")
+            self.assertNotEqual(llamada.args[0], ("10.10.1.1", 443))
+
+    def test_socks_respuestas_de_la_puerta_por_su_clase(self):
+        for respuesta, fallo in ((5, "rechazada"), (2, "denegada"), (4, "inalcanzable"), (1, "error"), ("cerrar", "error")):
+            with self.subTest(respuesta=respuesta):
+                self.ruta.unlink(missing_ok=True)
+                falso = self.puerta(respuesta=respuesta)
+                servidor = self.arrancar(conectar=socks.conector(falso.direccion))
+                _, cabecera = self.pedir(servidor, b"CONNECT 10.10.1.1:443 HTTP/1.1\r\n\r\n")
+                self.assertTrue(cabecera.startswith("HTTP/1.1 502 "), cabecera)
+                self.assertEqual([l["fallo"] for l in self.lineas()], [fallo])
 
 
 if __name__ == "__main__":
