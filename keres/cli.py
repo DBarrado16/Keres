@@ -387,13 +387,15 @@ def capture(args) -> int:
         scope_proxy.parar()
 
     shots = sum(g.get("capturas", 0) for g in groups)
+    # Las que respondieron con un error HTTP y sin página no tienen nada que capturar: no hacen parcial la ejecución.
+    done = shots + sum(g.get("sin_pagina", 0) for g in groups)
     has_error = any(g["estado"] == "error" for g in groups)
-    manifest["estado"] = "interrumpida" if interrupted else ("completa" if shots == count and not has_error else "parcial")
+    manifest["estado"] = "interrumpida" if interrupted else ("completa" if done == count and not has_error else "parcial")
     manifest["fin"] = datetime.now(timezone.utc).isoformat()
     report.write_index(root, manifest)
     print(f"Resultado: {shots}/{count} capturas. Índice: {root / 'indice.csv'}")
     print(f'Visor: python -m keres ver "{root}"')
-    return 130 if interrupted else (1 if has_error else (3 if shots < count else 0))
+    return 130 if interrupted else (1 if has_error else (3 if done < count else 0))
 
 
 only_this_machine = targets.is_local_host  # dirección de escucha del visor

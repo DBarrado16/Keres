@@ -138,4 +138,4 @@ preparada → en_cola → en_curso → completa
 
 Una importación pasa directamente de `preparada` a `completa`, o a `error` si el archivo no es válido.
 
-**Resultado de cada URL en una captura:** `pendiente`, `capturada` o `sin_captura`, más el motivo del fallo cuando no hay imagen.
+**Resultado de cada URL en una captura:** `pendiente`, `capturada` o `sin_captura`, más el motivo del fallo cuando no hay imagen. Si el servidor contestó con un error HTTP y sin página (`ERR_HTTP_RESPONSE_CODE_FAILURE`), la URL queda `sin_captura` pero no hace parcial la subred ni la ejecución («Respondió sin página»), salvo que el proxy de alcance anotara un fallo hacia ese `ip:puerto` o hubiera un corte.

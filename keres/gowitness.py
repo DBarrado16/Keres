@@ -439,6 +439,19 @@ def _without_proxy(message: str, url: str, failures: dict[str, str]) -> str:
     return message
 
 
+HTTP_ERROR_NO_PAGE = "ERR_HTTP_RESPONSE_CODE_FAILURE"
+
+
+def answered_without_page(error: str, url: str, failures: dict[str, str]) -> bool:
+    """El servidor contestó con un código de error HTTP y sin página: no hay nada que capturar y no es una incidencia.
+
+    Con el proxy de alcance, Chrome da ese mismo error cuando falla el túnel; si el proxy anotó un fallo hacia ese
+    `ip:puerto` (`read_failures`), sí es una incidencia."""
+    if HTTP_ERROR_NO_PAGE not in (error or ""):
+        return False
+    return not any(failures.get(_destino(u) or "") for u in (url, other_scheme(url)))
+
+
 def read_errors(directory: Path) -> dict[str, str]:
     """Recuperar el error de cada URL, también para ejecuciones antiguas.
 

@@ -953,6 +953,8 @@ class PortalStore:
                     "estado": "capturada" if captured else row.get("estado", group["estado"] if group["estado"] == "en_curso" else "pendiente"),
                     "error": "" if captured else gowitness.find_error(errors, target["url"]) or row.get("error", ""),
                     "imagen": f"/api/jobs/{job_id}/image/{index}/{number}" if captured else "",
+                    # Contestó con un error HTTP y sin página: sin imagen, pero no es una incidencia (report.collect_group).
+                    "sin_pagina": not captured and bool(row.get("sin_pagina")),
                     "bloqueos": row.get("bloqueos") or [],
                 })
             response["grupos"].append({

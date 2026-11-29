@@ -119,7 +119,8 @@ def collect_group(root: Path, group: dict, error: str = "") -> None:
     found = gowitness.read_results(directory / gowitness.DB_NAME)
     errors = gowitness.read_errors(directory)
     blocked, unmatched = gowitness.read_blocked(directory)
-    rows, missing = [], []
+    failures = gowitness.read_failures(directory)
+    rows, missing, without_page = [], [], 0
     for target in group["objetivos"]:
         # Si solo respondió el otro esquema, la fila sigue siendo la del objetivo; la URL que
         # respondió se ve en url_final.
@@ -129,10 +130,14 @@ def collect_group(root: Path, group: dict, error: str = "") -> None:
         for url in (target["url"], gowitness.other_scheme(target["url"])):
             cuts += [cut for cut in blocked.get(gowitness.normalize_url(url), []) if cut not in cuts]
         shot = ""
+        failure = "" if result else (gowitness.find_error(errors, target["url"]) or error or "Consultar gowitness.log")
+        # Respondió con un error HTTP y sin página (y no fue el proxy ni un corte): sin imagen, pero no es incidencia.
+        sin_pagina = not result and not error and not cuts and gowitness.answered_without_page(failure, target["url"], failures)
         if result:
             shot = gowitness.screenshot_path(directory, result["filename"]).relative_to(root).as_posix()
         else:
             missing.append(target["url"])
+            without_page += sin_pagina
         rows.append({
             "rango": group["rango"], "subred": group["subred"],
             "ip": target["ip"], "puerto": target["port"], "url": target["url"],
@@ -140,15 +145,16 @@ def collect_group(root: Path, group: dict, error: str = "") -> None:
             "codigo_http": result["response_code"] if result else "",
             "titulo": result["title"] if result else "",
             "url_final": result["final_url"] if result else "",
-            "captura": shot, "error": "" if result else (gowitness.find_error(errors, target["url"]) or error or "Consultar gowitness.log"),
+            "captura": shot, "error": failure, "sin_pagina": sin_pagina,
             "bloqueos": cuts,
         })
     group["resultados"] = rows
     group["bloqueos_sin_pagina"] = unmatched
     group["capturas"] = len(rows) - len(missing)
     group["sin_captura"] = len(missing)
+    group["sin_pagina"] = without_page
     group["error"] = error
-    group["estado"] = "error" if error else ("parcial" if missing else "completo")
+    group["estado"] = "error" if error else ("parcial" if len(missing) > without_page else "completo")
     (directory / "sin_captura.txt").write_text(
         "".join(url + "\n" for url in missing), encoding="utf-8"
     )
@@ -177,6 +183,7 @@ def _write_rows(file, manifest: dict, vulns: dict | None) -> None:
             row = row | (vulns or {}).get((row["ip"], str(row["puerto"])), {})
             row["cortado_fuera_alcance"] = "; ".join(f"{cut['destino']} ({cut['motivo']})"
                                                      for cut in row.pop("bloqueos", None) or [])
+            row.pop("sin_pagina", None)  # el CSV no cambia de columnas: el motivo ya va en «error»
             writer.writerow({key: csv_text(value) for key, value in row.items()})
 
 

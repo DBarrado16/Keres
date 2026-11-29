@@ -420,6 +420,37 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual((group["capturas"], group["sin_captura"], group["estado"]), (1, 0, "completo"))
             self.assertEqual((directory / "sin_captura.txt").read_text(), "")
 
+    def colectar_respuesta_http(self, proxy_line=None):
+        # Una web con imagen y otra que contestó con un error HTTP y sin página (ERR_HTTP_RESPONSE_CODE_FAILURE).
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / "subnet"
+            fake_database(directory, ["http://10.0.0.2:80/"])
+            (directory / gowitness.LOG_NAME).write_text(
+                'ERRO failed to witness target target=http://10.0.0.1:8080/ err="page load error net::ERR_HTTP_RESPONSE_CODE_FAILURE"\n',
+                encoding="utf-8")
+            if proxy_line:
+                (directory / gowitness.PROXY_LOG).write_text(json.dumps(proxy_line) + "\n", encoding="utf-8")
+            group = {"rango": "fuera_de_rango", "subred": "10.0.0.0/24", "carpeta": "subnet",
+                     "objetivos": [{"ip": "10.0.0.1", "port": 8080, "url": "http://10.0.0.1:8080/"},
+                                   {"ip": "10.0.0.2", "port": 80, "url": "http://10.0.0.2:80/"}]}
+            report.collect_group(root, group)
+            return group
+
+    def test_collect_group_respuesta_http_sin_pagina_no_es_incidencia(self):
+        # El servidor contestó (con un error y sin página): no hay nada que capturar, la subred queda completa.
+        group = self.colectar_respuesta_http()
+        fila = group["resultados"][0]
+        self.assertEqual((fila["estado"], fila["sin_pagina"]), ("sin_captura", True))
+        self.assertIn("ERR_HTTP_RESPONSE_CODE_FAILURE", fila["error"])
+        self.assertEqual((group["capturas"], group["sin_captura"], group["sin_pagina"], group["estado"]), (1, 1, 1, "completo"))
+
+    def test_collect_group_respuesta_http_con_fallo_del_proxy_sigue_siendo_incidencia(self):
+        # Con el proxy de alcance, Chrome da el mismo error si el túnel falla: eso sí es una incidencia.
+        group = self.colectar_respuesta_http({"destino": "10.0.0.1:8080", "fallo": "error"})
+        self.assertIs(group["resultados"][0]["sin_pagina"], False)
+        self.assertEqual((group["sin_pagina"], group["estado"]), (0, "parcial"))
+
     def test_collect_group_ni_http_ni_https(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
