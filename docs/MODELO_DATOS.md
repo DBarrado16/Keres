@@ -32,7 +32,9 @@ CREATE TABLE auditoria (
   id        TEXT PRIMARY KEY,          -- uuid hex
   nombre    TEXT NOT NULL,
   creada    TEXT NOT NULL,             -- ISO 8601 UTC
-  notas     TEXT NOT NULL DEFAULT ''
+  notas     TEXT NOT NULL DEFAULT '',
+  socks        TEXT NOT NULL DEFAULT '',   -- puerta SOCKS5 de este equipo (migración 12)
+  socks_activo INTEGER NOT NULL DEFAULT 0 CHECK (socks_activo IN (0, 1))
 );
 
 CREATE TABLE alcance (
@@ -273,6 +275,7 @@ evidencia (imagen) ← captura → servicio 443/tcp → activo 10.10.5.3 → aud
 - Las migraciones son funciones numeradas en `keres/db.py` (`1: esquema inicial`, `2: …`). La base guarda su versión en `PRAGMA user_version` y al abrirla se aplican en una transacción las que falten. Nunca se edita una migración ya publicada; se añade otra.
 - La migración 9 reconstruye `ejecucion` para añadir el tipo `escaneo` al `CHECK`, como las anteriores que cambiaron ese `CHECK`; no crea tablas nuevas.
 - La migración 10 añade los índices que faltaban en columnas hijas de claves foráneas: `captura(evidencia_id)`, `deteccion(ejecucion_id)` y `credencial_resultado(ejecucion_id)`. Sin índice, borrar una fila padre recorre entera la tabla hija; al borrar una captura, cada imagen recorría `captura`. Toda clave foránea nueva lleva índice en su columna hija (lo comprueba `tests/test_db.py`).
+- La migración 12 añade `auditoria.socks` (la puerta SOCKS5 de este equipo, `127.0.0.1:1080`; vacía si no hay) y `auditoria.socks_activo` (0 o 1): la salida por túnel de la ficha (CONTRATOS §0.3). Desactivarla conserva la dirección.
 - La migración 11 crea `respuesta_http`: por captura, las cabeceras, tecnologías, TLS y código fuente (HTML, con tope de 512 KB y marca `html_truncado`) que gowitness vio, para el paquete de priorización con IA. Se guarda al volcar los resultados (`record_captures`) leyendo la base de gowitness en disco, sin conectar con nadie; repetir el volcado la sustituye y borrar la captura la borra. El Nmap entero no se duplica en la base: los XML originales ya son evidencia `nmap` y el paquete extrae de ellos el `<host>` de cada IP en alcance.
 - Cambiar un `CHECK` (por ejemplo, añadir el tipo `descubrimiento`) obliga a reconstruir la tabla: `CREATE TABLE nueva_X`, copiar, `DROP TABLE X`, `ALTER TABLE nueva_X RENAME TO X`. `migrate()` desactiva las claves foráneas durante las migraciones para que ese `DROP` no borre en cascada lo que depende de la tabla, y rechaza la migración si `PRAGMA foreign_key_check` encuentra referencias rotas.
 - **Migración del historial:** la primera vez se crea la auditoría «Importadas». Cada carpeta antigua de `portal_datos/` genera una ejecución `importacion` (con sus Nmap como evidencia) y, si se capturó, una `captura` con sus resultados e imágenes. Las carpetas originales no se modifican (salvo el fichero `parar` de una ejecución que estaba activa; ver el paso 5).

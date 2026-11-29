@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import targets
+from . import socks, targets
 
 EXCLUIDA = "excluida"
 FUERA = "fuera_de_alcance"
@@ -450,6 +450,9 @@ class Proxy:
         linea["ip"] = ip
         try:
             return self._conectar((ip, peticion.puerto), timeout=self._timeout)
+        except socks.TunelCaido:
+            # La puerta SOCKS de la ficha no responde: no se contactó con el destino (y nunca se va directo).
+            linea["fallo"] = "tunel"
         except ConnectionRefusedError:
             linea["fallo"] = "rechazada"
         except TimeoutError:

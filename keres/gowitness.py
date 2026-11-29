@@ -429,8 +429,16 @@ _DIRECT_ERRORS = {"rechazada": "net::ERR_CONNECTION_REFUSED", "sin_respuesta": "
                   "denegada": "net::ERR_NETWORK_ACCESS_DENIED", "inalcanzable": "net::ERR_ADDRESS_UNREACHABLE"}
 
 
+# La puerta SOCKS de la ficha no respondió: el fallo es del túnel del auditor, no del objetivo.
+SOCKS_DOWN = ("El túnel SOCKS de la ficha no respondió (ERR_TUNNEL_CONNECTION_FAILED). "
+              "Comprueba que sigue abierto.")
+
+
 def _without_proxy(message: str, url: str, failures: dict[str, str]) -> str:
-    direct = _DIRECT_ERRORS.get(failures.get(_destino(url) or ""))
+    failure = failures.get(_destino(url) or "")
+    if failure == "tunel" and any(error in message for error in _TUNNEL_ERRORS):
+        return SOCKS_DOWN
+    direct = _DIRECT_ERRORS.get(failure)
     if direct is None:
         return message
     for error in _TUNNEL_ERRORS:

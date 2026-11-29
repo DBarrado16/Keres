@@ -4,13 +4,15 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import sqlite3
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from keres import cli, gowitness, parser, report, targets, views
+from keres import cli, gowitness, parser, report, socks, targets, views
+from tests.fake_socks import falso as falso_socks
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -592,6 +594,81 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(modulo.decidir("192.168.77.7", alcance), modulo.FUERA)   # privada no planificada
             self.assertEqual(modulo.decidir("10.99.99.99", alcance), modulo.EXCLUIDA)
             self.assertIsNone(modulo.decidir("10.10.5.10", alcance))                   # la planificada pasa
+
+    # --- Salida por túnel SOCKS ---
+
+    def test_socks_fuera_de_este_equipo_no_arranca(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "salida"
+            for puerta in ("10.0.0.1:1080", "127.0.0.1", "127.0.0.1:0"):
+                with self.subTest(puerta=puerta), patch("keres.cli.gowitness.scan_subnet",
+                                                        side_effect=AssertionError("no debe conectar")):
+                    with self.assertRaises(SystemExit):
+                        self.call(self.arguments(destination) + ["--socks", puerta])
+            self.assertFalse(destination.exists())
+
+    def test_capture_con_socks_sale_por_la_puerta(self):
+        falso = falso_socks(self, reenviar=False)
+        for con_socks in (True, False):
+            with self.subTest(con_socks=con_socks), tempfile.TemporaryDirectory() as temporary:
+                destination, instancias, calls = Path(temporary) / "salida", [], []
+                extra = ["--sin-barra-url"] + (["--socks", falso.texto] if con_socks else [])
+                with self._proxy_espiado(instancias):
+                    code, output = self.run_with(destination, self.fake_engine(calls), extra)
+                self.assertIn(code, (0, 3), output)
+                opciones = report.load_manifest(destination)["opciones"]
+                if not con_socks:
+                    self.assertIs(instancias[0]._conectar, socket.create_connection)
+                    self.assertNotIn("socks", opciones)
+                    continue
+                self.assertEqual(opciones["socks"], falso.texto)
+                self.assertIsNot(instancias[0]._conectar, socket.create_connection)
+                # Se saludó a la puerta antes de las pasadas, y solo con el saludo.
+                self.assertTrue(falso.recibido)
+                self.assertTrue(all(item == {"saludo": b"\x05\x01\x00"} for item in falso.recibido))
+                # El conectar del proxy es el del túnel: pide la IP a la puerta.
+                instancias[0]._conectar(("10.10.5.10", 80), timeout=2).close()
+                self.assertEqual(falso.conexiones(), [{"atyp": 1, "host": "10.10.5.10", "puerto": 80}])
+
+    def test_tunel_caido_desde_el_principio_no_contacta_con_nadie(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "salida"
+            code, output = self.run_with(destination, AssertionError("no debe conectar"),
+                                         ["--sin-barra-url", "--socks", falso_socks(self, saludo="cerrar").texto])
+            self.assertEqual(code, 1, output)
+            data = report.load_manifest(destination)
+            self.assertEqual(data["estado"], "error")
+            self.assertEqual(data["grupos"][0]["error"], cli.TUNNEL_DOWN)
+            # Ninguna subred se lanzó, y todas llevan el motivo: nada queda «pendiente» en una ejecución terminada.
+            for grupo in data["grupos"]:
+                self.assertEqual(grupo["error"], cli.TUNNEL_DOWN)
+                self.assertTrue(all(fila["error"] == cli.TUNNEL_DOWN for fila in grupo["resultados"]))
+
+    def test_tunel_que_se_cae_a_mitad_para_y_deja_parcial(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination, calls = Path(temporary) / "salida", []
+            engine = self.fake_engine(calls)
+            estado = {"caido": False}
+
+            def scan(*args, **kwargs):
+                engine(*args, **kwargs)
+                estado["caido"] = True          # el túnel se cae justo después de la primera pasada
+
+            def saludar(puerta, timeout=None):
+                if estado["caido"]:
+                    raise socks.TunelCaido("caído")
+
+            with patch("keres.cli.socks.saludar", side_effect=saludar):
+                code, output = self.run_with(destination, scan, ["--sin-barra-url", "--socks", "127.0.0.1:1080"])
+            self.assertEqual(len(calls), 1, calls)        # ni esquema, ni reintento, ni más subredes
+            self.assertEqual(code, 3, output)
+            data = report.load_manifest(destination)
+            self.assertEqual(data["estado"], "parcial")
+            self.assertIn(cli.TUNNEL_DOWN, output)
+            # Las subredes que ya no se lanzaron llevan el motivo en vez de quedar «pendiente».
+            for grupo in data["grupos"][1:]:
+                self.assertEqual(grupo["error"], cli.TUNNEL_DOWN)
+                self.assertTrue(grupo["resultados"])
 
     def test_blocked_gorod_repeats_the_subnet_with_chromedp(self):
         with tempfile.TemporaryDirectory() as temporary:

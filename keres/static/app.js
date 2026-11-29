@@ -87,8 +87,64 @@ function renderAudits() {
   $("audit-select").disabled = !audits.length;
   $("edit-audit").hidden = !auditById(currentAudit);
   $("scan-audit").hidden = !auditById(currentAudit);
+  // Con la salida por túnel activada, Nmap saldría desde este equipo: el portal tampoco lo lanza (y da el motivo).
+  const bloqueoNmap = auditById(currentAudit)?.bloqueos?.nmap || "";
+  $("scan-audit").disabled = Boolean(bloqueoNmap);
+  $("scan-audit").title = bloqueoNmap;
+  $("scan-socks").textContent = bloqueoNmap;
+  $("scan-socks").hidden = !bloqueoNmap;
+  if (socksDe !== currentAudit) refreshSocks(); else renderSocksIndicador();
   $("paquete-ia").hidden = !auditById(currentAudit);
   if (currentAudit) $("paquete-ia").href = `/api/audits/${currentAudit}/paquete-ia`;
+}
+// --- Salida por túnel SOCKS de la ficha: verde si la puerta responde, gris desactivada, rojo si no responde ---
+// Lo que bloquea (Nmap, DNS, credenciales) y su texto llegan del portal en cada ficha (`bloqueos`), que además lo rechaza.
+const socksTextos = {desactivada: "Túnel desactivado", conectada: "Túnel activo", sin_conexion: "Túnel sin conexión",
+  sin_probar: "Túnel sin probar"};
+// «Probar» del diálogo habla de la puerta escrita, esté o no activada la salida.
+const socksPrueba = {conectada: "La puerta responde", sin_conexion: "La puerta no responde", sin_probar: "Sin probar"};
+let socksInfo = null, socksDe = null;
+function pintarSocks(dot, texto, estado, direccion, textos = socksTextos) {
+  dot.classList.toggle("off", estado !== "conectada" && estado !== "sin_conexion");
+  dot.classList.toggle("error", estado === "sin_conexion");
+  texto.textContent = (textos[estado] || textos.sin_probar) + (direccion && estado && estado !== "desactivada" ? " · " + direccion : "");
+}
+function renderSocksIndicador() {
+  const audit = auditById(currentAudit);
+  $("socks-indicador").hidden = !audit;
+  if (!audit) return;
+  const estado = !audit.socks_activo ? "desactivada" : socksDe === currentAudit && socksInfo ? socksInfo.estado : null;
+  pintarSocks($("socks-dot"), $("socks-estado"), estado, audit.socks);
+  $("socks-indicador").title = audit.socks_activo
+    ? "Verde: la puerta del túnel responde. No comprueba que se llegue a la red del cliente."
+    : "Esta ficha conecta desde este equipo, sin túnel.";
+}
+async function refreshSocks() {
+  const id = currentAudit;
+  // Sin la ficha en la lista todavía no se sabe si tiene túnel: se vuelve a pedir cuando llegue.
+  socksDe = auditById(id) ? id : null;
+  socksInfo = null;
+  if (auditById(id)?.socks_activo) {
+    try { socksInfo = await request(`/api/audits/${id}/socks-estado`); }
+    catch { socksInfo = {estado: "sin_conexion"}; }
+    if (id !== currentAudit) return;  // se cambió de ficha mientras tanto: ya se pidió la suya
+  }
+  renderSocksIndicador();
+}
+// Solo se sondea con la salida activada y la pestaña a la vista, y cada 10 s (no en cada sondeo del portal).
+setInterval(() => { if (!document.hidden && auditById(currentAudit)?.socks_activo) refreshSocks(); }, 10000);
+async function probarSocks() {
+  const button = $("audit-socks-test");
+  button.disabled = true;
+  pintarSocks($("audit-socks-dot"), $("audit-socks-estado"), null, "", socksPrueba);
+  $("audit-socks-estado").textContent = "Probando…";
+  try {
+    const info = await request("/api/socks-probar", {direccion: $("audit-socks-dir").value});
+    pintarSocks($("audit-socks-dot"), $("audit-socks-estado"), info.estado, info.direccion, socksPrueba);
+  } catch (error) {
+    pintarSocks($("audit-socks-dot"), $("audit-socks-estado"), "sin_conexion", "");
+    $("audit-socks-estado").textContent = error.message;
+  } finally { button.disabled = false; }
 }
 // --- Escaneos con Nmap de la ficha: lista con progreso y diálogo de lanzamiento ---
 const presetNames = {rapido: "Rápido", completo: "Completo", vpn: "Red difícil / VPN"};
@@ -378,7 +434,11 @@ function render() {
   $("test-credentials").disabled = mutating || running || testing;
   $("test-credentials").textContent = testing ? (credProgress ? `Probando ${credProgress.hechos} de ${credProgress.total}…` : "Probando…")
     : prueba ? "Volver a probar" : "Probar credenciales";
-  $("test-credentials").title = running ? "Espera a que termine la captura" : "";
+  const bloqueos = auditById(currentAudit)?.bloqueos || {};
+  if (bloqueos.credenciales) $("test-credentials").disabled = true;
+  $("test-credentials").title = bloqueos.credenciales || (running ? "Espera a que termine la captura" : "");
+  $("credential-socks").textContent = bloqueos.credenciales || "";
+  $("credential-socks").hidden = !bloqueos.credenciales;
   $("stop-credentials").hidden = !testing;
   $("stop-credentials").disabled = mutating || prueba?.estado === "deteniendo";
   $("stop-credentials").textContent = prueba?.estado === "en_cola" ? "Cancelar prueba" : prueba?.estado === "deteniendo" ? "Parada solicitada…" : "Detener tras este servicio";
@@ -386,7 +446,10 @@ function render() {
   $("discover-job").disabled = mutating || running || discovering;
   $("discover-job").textContent = discovering ? (discProgress ? `Descubriendo ${discProgress.hechas} de ${discProgress.total}…` : "Descubriendo…")
     : disc ? "Volver a descubrir" : "Descubrir";
-  $("discover-job").title = running ? "Espera a que termine la captura" : "";
+  if (bloqueos.dns) $("discover-job").disabled = true;
+  $("discover-job").title = bloqueos.dns || (running ? "Espera a que termine la captura" : "");
+  $("discovery-socks").textContent = bloqueos.dns || "";
+  $("discovery-socks").hidden = !bloqueos.dns;
   $("discovery-mode").disabled = mutating || discovering;
   $("stop-discovery").hidden = !discovering;
   $("stop-discovery").disabled = mutating || disc?.estado === "deteniendo";
@@ -812,6 +875,9 @@ function openAudit(audit, message = "") {
   $("audit-include").value = audit ? scopeLines(audit.incluir) : "";
   $("audit-exclude").value = audit ? scopeLines(audit.excluir) : "";
   $("audit-include-file").value = "";
+  $("audit-socks-dir").value = audit?.socks || "";
+  $("audit-socks-on").checked = Boolean(audit?.socks_activo);
+  pintarSocks($("audit-socks-dot"), $("audit-socks-estado"), null, "", socksPrueba);
   $("audit-error").textContent = message;
   $("audit-error").hidden = !message;
   $("audit-dialog").showModal();
@@ -864,6 +930,7 @@ $("catalog-form").addEventListener("submit", async event => {
   } catch (error) { $("catalog-error").hidden = false; $("catalog-error").textContent = error.message; }
   finally { button.disabled = false; }
 });
+$("audit-socks-test").addEventListener("click", probarSocks);
 $("audit-include-file").addEventListener("change", async (event) => {
   try { const file = event.target.files[0]; if (file) { if (file.size > 256000) throw new Error("El fichero de rangos es demasiado grande"); $("audit-include").value = await file.text(); } }
   catch (error) { $("audit-error").hidden = false; $("audit-error").textContent = error.message; }
@@ -876,7 +943,23 @@ $("audit-form").addEventListener("submit", async event => {
   try {
     const body = {nombre: $("audit-name").value, incluir: $("audit-include").value, excluir: $("audit-exclude").value};
     // La ficha puede llegar guardada y con un aviso: alguna captura en marcha no recibió el alcance nuevo.
-    const {aviso, ...saved} = await request(editingAudit ? "/api/audits/" + editingAudit.id : "/api/audits", body);
+    let {aviso, ...saved} = await request(editingAudit ? "/api/audits/" + editingAudit.id : "/api/audits", body);
+    // La salida por túnel va aparte y solo si cambió; su aviso nombra las capturas en marcha que siguen como empezaron.
+    const salida = {direccion: $("audit-socks-dir").value.trim(), activo: $("audit-socks-on").checked};
+    if (salida.direccion !== (saved.socks || "") || salida.activo !== Boolean(saved.socks_activo)) {
+      try {
+        const {aviso: avisoSocks, ...conSalida} = await request(`/api/audits/${saved.id}/socks`, salida);
+        saved = conSalida;
+        aviso = [aviso, avisoSocks].filter(Boolean).join(" ");
+        socksDe = null;  // el indicador se vuelve a pedir con la salida nueva
+      } catch (error) {
+        // La ficha ya existe: volver a guardar la edita, no crea otra.
+        audits = [saved, ...audits.filter(audit => audit.id !== saved.id)];
+        editingAudit = saved;
+        setAudit(saved.id); renderAudits();
+        throw new Error("La ficha se guardó, pero la salida por túnel no: " + error.message);
+      }
+    }
     audits = [saved, ...audits.filter(audit => audit.id !== saved.id)];
     const switched = saved.id !== currentAudit;
     setAudit(saved.id);

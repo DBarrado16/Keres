@@ -100,6 +100,15 @@ h2 { font-size: 26px; margin-bottom: 12px; }
 .sidebar-footer small { grid-column: 2; color: var(--muted); font-size: 11px; }
 .dot { width: 7px; height: 7px; background: var(--good); border-radius: 50%; display: inline-block; align-self: center; }
 .dot.error { background: var(--bad); }
+.dot.off { background: var(--muted); }
+.estado { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; }
+.estado[hidden] { display: none; }
+.socks-salida { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 16px; }
+.socks-salida .field-label { margin-bottom: 4px; }
+.socks-fila { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin-top: 12px; font-size: 13px; }
+.socks-direccion { display: inline-flex; align-items: center; gap: 8px; }
+.socks-direccion input:not([type=checkbox]) { width: 24ch; font-family: var(--font-data); }
+.socks-aviso { margin: 6px 0 0; }
 main { margin-left: 260px; padding: 18px 32px 24px; max-width: 2100px; }
 .topline { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 38px; color: var(--muted); font-size: 12px; }
 .topline-actions { display: flex; gap: 18px; align-items: center; }

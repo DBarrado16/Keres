@@ -137,6 +137,26 @@ class BloqueosTests(unittest.TestCase):
                              "Comprueba que el portal se haya iniciado con acceso a la red/VPN.")
             self.assertEqual(errores["https://10.0.0.2/"], "page load error net::ERR_ADDRESS_UNREACHABLE")
 
+    def test_tunel_socks_caido_tiene_su_mensaje(self):
+        with tempfile.TemporaryDirectory() as temporal:
+            directorio = Path(temporal)
+            (directorio / gowitness.LOG_NAME).write_text(
+                'ERRO failed to witness target target=http://10.0.0.1:80/ err="page load error net::ERR_TUNNEL_CONNECTION_FAILED"\n'
+                'ERRO failed to witness target target=http://10.0.0.2:80/ err="page load error net::ERR_HTTP_RESPONSE_CODE_FAILURE"\n',
+                encoding="utf-8")
+            registro(directorio / gowitness.PROXY_LOG, [
+                {"destino": "10.0.0.1:80", "ip": "10.0.0.1", "puerto": 80, "fallo": "tunel"},
+                {"destino": "10.0.0.2:80", "ip": "10.0.0.2", "puerto": 80, "fallo": "tunel"},
+            ])
+            errores = gowitness.read_errors(directorio)
+            mensaje = ("El túnel SOCKS de la ficha no respondió (ERR_TUNNEL_CONNECTION_FAILED). "
+                       "Comprueba que sigue abierto.")
+            self.assertEqual(errores["http://10.0.0.1/"], mensaje)
+            self.assertEqual(errores["http://10.0.0.2/"], mensaje)
+            # Con el túnel caído no es «respondió sin página»: es una incidencia.
+            self.assertFalse(gowitness.answered_without_page(errores["http://10.0.0.2/"], "http://10.0.0.2/",
+                                                             gowitness.read_failures(directorio)))
+
     def test_csv_lleva_lo_cortado(self):
         self.assertEqual(report.COLUMNS[-1], "cortado_fuera_alcance")
         manifiesto = {"grupos": [

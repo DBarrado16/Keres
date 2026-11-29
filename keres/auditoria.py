@@ -11,6 +11,7 @@ import uuid
 import xml.etree.ElementTree as ET
 
 from . import gowitness, report, targets
+from . import socks as socks_modulo     # `socks` es aquí la salida de una ficha
 from .parser import Host, Port
 
 IMPORTED = "Importadas"
@@ -76,13 +77,38 @@ def update_audit(con: sqlite3.Connection, audit_id: str, name, include, exclude=
 def audits(con: sqlite3.Connection) -> list[dict]:
     """Fichas con su alcance y cuántas importaciones tienen, la más reciente primero."""
     result = []
-    for row in con.execute("SELECT a.id, a.nombre, a.creada, (SELECT COUNT(*) FROM ejecucion e WHERE e.auditoria_id = a.id "
+    for row in con.execute("SELECT a.id, a.nombre, a.creada, a.socks, a.socks_activo, "
+                           "(SELECT COUNT(*) FROM ejecucion e WHERE e.auditoria_id = a.id "
                            "AND e.tipo = 'importacion') AS ejecuciones FROM auditoria a ORDER BY a.creada DESC"):
         rules = con.execute("SELECT tipo, cidr, motivo FROM alcance WHERE auditoria_id = ? ORDER BY id", (row["id"],)).fetchall()
         result.append({"id": row["id"], "nombre": row["nombre"], "creada": row["creada"], "ejecuciones": row["ejecuciones"],
+                       "socks": row["socks"], "socks_activo": bool(row["socks_activo"]),
                        "incluir": [{"cidr": r["cidr"], "motivo": r["motivo"]} for r in rules if r["tipo"] == "incluir"],
                        "excluir": [{"cidr": r["cidr"], "motivo": r["motivo"]} for r in rules if r["tipo"] == "excluir"]})
     return result
+
+
+def socks(con: sqlite3.Connection, audit_id: str) -> tuple[str, bool]:
+    """(dirección, activada) de la salida por túnel SOCKS de la ficha; ('', False) si no tiene."""
+    row = con.execute("SELECT socks, socks_activo FROM auditoria WHERE id = ?", (audit_id,)).fetchone()
+    if row is None:
+        raise FileNotFoundError("Ficha no encontrada")
+    return row[0], bool(row[1])
+
+
+def set_socks(con: sqlite3.Connection, audit_id: str, direccion, activo) -> None:
+    """Guarda la salida SOCKS de la ficha. Solo una puerta de este equipo; activar exige dirección."""
+    if not isinstance(activo, bool) or not isinstance(direccion, str):
+        raise ValueError("Salida SOCKS inválida")
+    texto = direccion.strip()
+    if texto:
+        texto = socks_modulo.texto(socks_modulo.direccion(texto))
+    elif activo:
+        raise ValueError("Escribe la dirección del túnel SOCKS (por ejemplo, 127.0.0.1:1080) antes de activarlo")
+    with con:
+        if not con.execute("UPDATE auditoria SET socks = ?, socks_activo = ? WHERE id = ?",
+                           (texto, int(activo), audit_id)).rowcount:
+            raise FileNotFoundError("Ficha no encontrada")
 
 
 def audit_exists(con: sqlite3.Connection, audit_id: str) -> bool:

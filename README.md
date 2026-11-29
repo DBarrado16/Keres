@@ -263,6 +263,24 @@ El botón **Escanear con Nmap** de la ficha (junto a la subida de archivos) lanz
 
 `--nmap RUTA` existe solo en `web`.
 
+## Auditar a través de un equipo del cliente (túnel SOCKS)
+
+Cuando el cliente no da VPN, sino un equipo dentro de su red, las capturas pueden salir por un túnel SOCKS5 que abres tú en este equipo. Algunas formas de abrirlo (deja la terminal abierta mientras capturas):
+
+- El equipo del cliente tiene servidor SSH: `ssh -N -D 1080 usuario@equipo-del-cliente`.
+- Solo tienes RDP a un Windows con **cliente** SSH: lanza allí `ssh -N -R 1080 usuario@tu-servidor` (pacta con el cliente esa salida). Si ese servidor no es este equipo, trae la puerta con `ssh -N -L 1080:127.0.0.1:1080 usuario@tu-servidor`.
+- SocksOverRDP, chisel o ligolo en modo SOCKS, si el cliente deja ejecutarlos.
+
+En la ficha (**Editar ficha**), en **Salida por túnel SOCKS**, escribe la puerta (`127.0.0.1:1080`), pulsa **Probar** y marca **Activar**. En la columna lateral, el indicador lo dice: verde, la puerta responde; gris, desactivada; rojo, activada y sin respuesta. Verde solo garantiza que el túnel está abierto, no que se llegue a la red del cliente.
+
+- Las capturas de esa ficha salen solo por el túnel, también lo que las webs cargan de internet. Si no responde, no se conecta con nadie.
+- El alcance se sigue comprobando en este equipo, y al túnel se le pide la IP comprobada, nunca un nombre.
+- **Nmap no pasa por SOCKS.** Con la salida activada se desactivan «Escanear con Nmap», el descubrimiento DNS, la prueba de credenciales y el favicon de la detección de versión. Lanza Nmap en el equipo del cliente (por ejemplo `nmap -sT -Pn -sV --top-ports 1000 -oX escaneo.xml RANGO`), tráete el XML e impórtalo.
+- Cambiar la salida vale para las capturas que se lancen después; la que está en marcha sigue con la que empezó.
+- Límites: sin ping ni UDP; los nombres los resuelve este equipo; con `ssh -D`, un puerto cerrado suele salir como error genérico; va algo más lento.
+
+En consola, lo mismo con `capturar --socks 127.0.0.1:1080`.
+
 ## Uso desde consola
 
 Crear `rangos.txt` con un CIDR por línea:
@@ -319,6 +337,7 @@ Límite conocido: Chromium no manda por el proxy lo que va al propio equipo ni, 
 | `--pagina-completa` | Solicita captura de página completa a gowitness. |
 | `--driver gorod` | Motor con el que gowitness maneja el navegador: `chromedp` (por defecto) o `gorod`. |
 | `--sin-reintento` | No prueba el otro esquema (http/https) ni reintenta con el otro motor las páginas que cargan pero no dan imagen. |
+| `--socks 127.0.0.1:PUERTO` | Sale por un túnel SOCKS5 de este equipo (ver «Auditar a través de un equipo del cliente»); si no responde, no se conecta con nadie. |
 | `--sin-barra-url` | No quema la barra con la URL en las capturas (por defecto sí se quema). |
 | `--chrome RUTA` | Navegador que debe utilizar. |
 | `--gowitness RUTA` | Ejecutable de gowitness v3. |
