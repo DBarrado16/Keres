@@ -15,7 +15,7 @@ import sys
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import ParseError
 
-from . import __version__, barra, gowitness, modelo, parser, proxy, report, targets, views
+from . import __version__, barra, gowitness, modelo, parser, proxy, report, socks, targets, views
 
 
 def positive(value: str) -> int:
@@ -49,6 +49,13 @@ def model_option(check):
     return parse
 
 
+def socks_door(value: str) -> tuple[str, int]:
+    try:
+        return socks.direccion(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def build_parser() -> argparse.ArgumentParser:
     command = argparse.ArgumentParser(prog="keres", description="Capturas web desde resultados nmap, agrupadas por rango y subred.")
     command.add_argument("--version", action="version", version=__version__)
@@ -73,6 +80,8 @@ def build_parser() -> argparse.ArgumentParser:
                          help="No probar el otro esquema (http/https) ni reintentar con el otro motor las páginas que cargan pero no dan imagen")
     capture.add_argument("--sin-barra-url", action="store_true",
                          help="No quemar la barra con la URL en las capturas (por defecto sí se quema)")
+    capture.add_argument("--socks", type=socks_door, metavar="127.0.0.1:PUERTO",
+                         help="Salir por un túnel SOCKS5 de este equipo (ssh -D, ssh -R…); si no responde, no se conecta con nadie")
     capture.add_argument("--chrome", help="Ruta o nombre del ejecutable Chrome/Chromium/Edge")
     capture.add_argument("--gowitness", help="Ruta o nombre del ejecutable gowitness v3")
     capture.add_argument("--stop-file", help=argparse.SUPPRESS)
@@ -130,6 +139,9 @@ def folder_name(cidr: str) -> str:
 
 
 OUT_OF_LIVE_SCOPE = "Salió del alcance antes de capturarse: no se contactó."
+
+
+TUNNEL_DOWN = "El túnel SOCKS dejó de responder: no se contactó con nadie más."
 
 
 def in_live_scope(path: str | None, urls: list[str]) -> list[str]:
@@ -237,6 +249,9 @@ def capture(args) -> int:
     opts = {"threads": args.hilos, "timeout": args.timeout, "delay": args.delay,
             "format": args.formato, "chrome": chrome, "fullpage": args.pagina_completa,
             "driver": args.driver, "retry": not args.sin_reintento}
+    door = getattr(args, "socks", None)
+    if door:
+        opts["socks"] = socks.texto(door)   # queda en el manifiesto: esta captura salió por el túnel
     url_bar = not args.sin_barra_url
     if url_bar:
         opts["format"] = "png"  # la barra se compone como PNG; se fuerza para que sustituya a la captura
@@ -284,7 +299,23 @@ def capture(args) -> int:
         excluded = targets.read_networks_file(args.excluir) if getattr(args, "excluir", None) else []
         scope_source = proxy.AlcanceFijo(proxy.alcance_de_consola(
             [t["ip"] for g in groups for t in g["objetivos"]], ranges, getattr(args, "solo_rangos", False), excluded))
-    scope_proxy = proxy.Proxy(scope_source, max(1, opts["timeout"] - 1))
+    # Con --socks, el proxy no conecta por su cuenta: se lo pide a la puerta, con la IP ya comprobada.
+    # Si la puerta no responde, la conexión falla (fallo `tunel`); nunca se va directo.
+    connect = {"conectar": socks.conector(door)} if door else {}
+    scope_proxy = proxy.Proxy(scope_source, max(1, opts["timeout"] - 1), **connect)
+    tunnel_down = False
+
+    def tunnel_up() -> bool:
+        """Sin túnel, siempre. Con él, si la puerta responde ahora; una vez caído, ya no se lanza nada más."""
+        nonlocal tunnel_down
+        if door and not tunnel_down:
+            try:
+                socks.saludar(door)
+            except socks.TunelCaido as exc:
+                tunnel_down = True
+                print(f"  {TUNNEL_DOWN} ({exc})", file=sys.stderr, flush=True)
+        return not tunnel_down
+
     scope_proxy.iniciar()
     engine["proxy"] = scope_proxy.url
     try:
@@ -292,6 +323,7 @@ def capture(args) -> int:
             if getattr(args, "stop_file", None) and Path(args.stop_file).exists():
                 interrupted = True
                 break
+            # Con el túnel caído no se lanza nada más, pero cada subred se recoge con el motivo (no queda «pendiente»).
             directory = report.inside(root, group["carpeta"])
             directory.mkdir(parents=True)
             group["estado"] = "en_curso"
@@ -301,8 +333,10 @@ def capture(args) -> int:
             # El alcance se recomprueba justo antes de cada pasada: puede haber cambiado desde el plan.
             urls = in_live_scope(args.alcance_vivo, planned)
             error = ""
+            if urls and not tunnel_up():
+                error = TUNNEL_DOWN
             try:
-                if urls:
+                if urls and not error:
                     try:
                         scope_proxy.registro(directory / gowitness.PROXY_LOG)
                         gowitness.scan_subnet(binary, directory, urls, engine)
@@ -312,7 +346,7 @@ def capture(args) -> int:
                         if getattr(args, "stop_file", None) and Path(args.stop_file).exists():
                             raise KeyboardInterrupt from None
                         urls = in_live_scope(args.alcance_vivo, urls)  # el alcance pudo cambiar entretanto
-                        if urls:
+                        if urls and tunnel_up():
                             scope_proxy.registro(directory / gowitness.PROXY_LOG)
                             gowitness.scan_subnet(binary, directory, urls, engine)
                 stopping = getattr(args, "stop_file", None) and Path(args.stop_file).exists()
@@ -322,7 +356,7 @@ def capture(args) -> int:
                 # un reintento de gorod, y sigue haciendo falta aunque gorod esté bloqueado.
                 alternatives = gowitness.scheme_candidates(directory, urls) if opts["retry"] and not stopping and urls else []
                 alternatives = in_live_scope(args.alcance_vivo, alternatives) if alternatives else []
-                if alternatives:
+                if alternatives and tunnel_up():
                     print(f"  {len(alternatives)} sin respuesta; se prueban con el otro esquema (http/https)...", flush=True)
                     try:
                         scope_proxy.registro(directory / gowitness.SCHEME_PROXY_LOG)
@@ -335,7 +369,7 @@ def capture(args) -> int:
                     stopping = getattr(args, "stop_file", None) and Path(args.stop_file).exists()
                 retry = gowitness.retry_candidates(directory, urls + alternatives) if engine["retry"] and not stopping else []
                 retry = in_live_scope(args.alcance_vivo, retry) if retry else []
-                if retry:
+                if retry and tunnel_up():
                     # La página respondió pero no hubo imagen: el otro motor a veces sí la obtiene.
                     other = gowitness.other_driver(engine["driver"])
                     print(f"  {len(retry)} sin imagen; se reintentan con el motor {other}...", flush=True)
@@ -390,12 +424,19 @@ def capture(args) -> int:
     # Las que respondieron con un error HTTP y sin página no tienen nada que capturar: no hacen parcial la ejecución.
     done = shots + sum(g.get("sin_pagina", 0) for g in groups)
     has_error = any(g["estado"] == "error" for g in groups)
-    manifest["estado"] = "interrumpida" if interrupted else ("completa" if done == count and not has_error else "parcial")
+    if interrupted:
+        manifest["estado"], code = "interrumpida", 130
+    elif tunnel_down:
+        # Lo capturado antes de que se cayera el túnel vale; sin nada capturado, es un error.
+        manifest["estado"], code = ("parcial", 3) if shots else ("error", 1)
+    else:
+        manifest["estado"] = "completa" if done == count and not has_error else "parcial"
+        code = 1 if has_error else (3 if done < count else 0)
     manifest["fin"] = datetime.now(timezone.utc).isoformat()
     report.write_index(root, manifest)
     print(f"Resultado: {shots}/{count} capturas. Índice: {root / 'indice.csv'}")
     print(f'Visor: python -m keres ver "{root}"')
-    return 130 if interrupted else (1 if has_error else (3 if done < count else 0))
+    return code
 
 
 only_this_machine = targets.is_local_host  # dirección de escucha del visor

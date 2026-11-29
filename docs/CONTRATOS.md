@@ -81,6 +81,23 @@ Una IP queda en una de estas situaciones:
    - Una página con JavaScript hecho a propósito podría mandar UDP por WebRTC sin pasar por el proxy: gowitness no deja pasar `--force-webrtc-ip-handling-policy` al navegador.
    - Los nombres los resuelve el resolvedor del sistema, como antes hacía el navegador.
    - El propio navegador (Edge sobre todo) hace peticiones de fondo a internet (telemetría, SmartScreen): pasan por ser públicas y no se atribuyen a ninguna web.
+   **Salida por túnel SOCKS** (2026-11-29). Para auditar a través de un equipo del cliente en vez de por VPN, cada ficha puede tener una salida SOCKS5: una puerta de **este equipo** (`127.0.0.1`, `::1` o `localhost`, sin usuario ni contraseña) que abre el auditor con `ssh -D`, `ssh -R`, SocksOverRDP o similar. Se activa, se desactiva y se cambia en la ficha (`POST /api/audits/<id>/socks`; desactivarla conserva la dirección), y el portal la lee **al lanzar cada captura**: la que ya está en marcha sigue con la salida con la que empezó, y las que esperan en cola toman la nueva. Con la salida activada:
+   - El alcance se juzga igual y en este equipo. El proxy de alcance no conecta por su cuenta: a lo que pasa la regla, **también lo público**, le pide a la puerta un `CONNECT` a **la IP que juzgó** (nunca un nombre). Lo cortado no llega ni a saludar a la puerta.
+   - Falla cerrado: si la puerta no responde o no habla SOCKS5, la conexión recibe `502`, se anota con el fallo `tunel` y **nunca** se hace directa. El portal saluda a la puerta antes de lanzar el motor (si no responde, la captura no se lanza y queda en `error`), y el motor (`capturar --socks`) vuelve a saludarla antes de cada subred, de la pasada de esquema y del reintento: si no responde, no lanza nada más (las subredes que faltaban se recogen sin captura y con el motivo) y la ejecución queda `parcial` si ya había capturas, o `error` si no. Si la salida de la ficha no se puede leer, la captura no se lanza.
+   - El saludo (`05 01 00`) es lo único que hacen el indicador (`GET /api/audits/<id>/socks-estado`) y «Probar» (`POST /api/socks-probar`): no piden ningún destino.
+   - Lo que conecta con objetivos y no pasa por el túnel se bloquea:
+
+     | Qué | Al pedirlo | Ya en cola | Activada a mitad |
+     | --- | --- | --- | --- |
+     | Escaneo con Nmap | `409` | `error` con el motivo | Se para Nmap y no se lanzan más trozos; lo terminado se importa (`parcial`), o `error` |
+     | Descubrimiento DNS | `409` | `error` | No se consulta nada más; `error`, sin sustituir al anterior |
+     | Prueba de credenciales por defecto | `409` | `error` | No hay más intentos; `error` |
+     | Favicon de la detección de versión | — (la detección es automática) | La detección sigue sin favicon | No se trae ninguno más |
+
+     La detección tampoco trae el favicon de una captura que salió por el túnel, aunque la salida se haya desactivado después (lo dice su manifiesto). «A mitad» no corta la consulta o el intento que ya estaba en vuelo. La ficha trae los motivos en `bloqueos`.
+   - No son objetivos y no cambian: el análisis con IA, las fuentes de internet (NVD, KEV, Exploit-DB) y la descarga de gowitness.
+   - **Límites:** los nombres de lo que cargan las páginas los resuelve este equipo, no el DNS del cliente; siguen los límites del proxy (bypass de `localhost` y enlace local, WebRTC, peticiones de fondo del navegador).
+
 3. Una auditoría sin reglas `incluir` no tiene nada en alcance: se puede importar y consultar, pero no lanzar conexiones. El portal pide definir el alcance.
 4. Cambiar el alcance no borra datos; solo cambia qué se puede contactar a partir de ese momento.
 5. La captura que prueba el otro esquema (http/https) cuando falla el primero solo usa IP:puerto que ya son objetivo y ya pasaron el filtro de alcance: las URL candidatas se derivan de la lista de objetivos, nunca de lo que diga el log, y solo cambian el esquema.

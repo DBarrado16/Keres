@@ -390,6 +390,12 @@ CREATE TABLE respuesta_http (
   html_truncado INTEGER NOT NULL DEFAULT 0 CHECK (html_truncado IN (0, 1))
 );
 """,
+    # Salida por túnel SOCKS de la ficha (docs/CONTRATOS.md 0.3): la puerta de este equipo ('127.0.0.1:1080', vacía si
+    # no hay) y si está activada. Desactivarla no borra la dirección. Las fichas que ya existían quedan sin salida.
+    12: """
+ALTER TABLE auditoria ADD COLUMN socks TEXT NOT NULL DEFAULT '';
+ALTER TABLE auditoria ADD COLUMN socks_activo INTEGER NOT NULL DEFAULT 0 CHECK (socks_activo IN (0, 1));
+""",
 }
 
 
