@@ -13,6 +13,7 @@
     <button id="scan-audit" class="secondary" type="button" hidden>Escanear con Nmap</button>
     <span class="estado" role="status" id="socks-indicador" hidden><span class="dot off" id="socks-dot"></span><span id="socks-estado">Túnel desactivado</span></span>
     <p id="scan-socks" class="hint socks-aviso" hidden></p>
+    <button id="ldap-query-audit" class="secondary" type="button" hidden>Consulta LDAP</button>
     <a id="paquete-ia" class="secondary" download="paquete-ia.json" title="Nmap entero, CPE, captura y respuesta HTTP de lo que está en alcance. Contiene datos del cliente: no lo subas a Git." hidden>Paquete para IA (JSON)</a>
   </div>
   <div class="sidebar-heading">Ejecuciones <span id="job-count">0</span></div>
@@ -27,6 +28,10 @@
   <section id="scans-panel" class="scans-panel" aria-labelledby="scans-title" hidden>
     <h2 id="scans-title">Escaneos con Nmap de esta ficha</h2>
     <ul id="scan-list" class="scan-list"></ul>
+  </section>
+  <section id="ldap-panel" class="scans-panel" aria-labelledby="ldap-title" hidden>
+    <h2 id="ldap-title">Consultas LDAP de esta ficha</h2>
+    <ul id="ldap-list" class="scan-list"></ul>
   </section>
   <section class="stats" aria-label="Resumen">
     <div><strong id="stat-assets">0</strong><span>Activos</span></div>
@@ -188,6 +193,50 @@
     <p id="scan-error" class="form-error" role="alert" hidden></p>
     <div class="dialog-bottom"><p>Escanea de /24 en /24 y relee el alcance antes de cada trozo. Puedes detenerlo desde la ficha.</p><button id="launch-scan" class="primary" type="submit" disabled>Escanear</button></div>
   </form>
+</dialog>
+<dialog id="ldap-import-dialog" aria-labelledby="ldap-import-title">
+  <form id="ldap-import-form">
+    <div class="dialog-heading"><div><h2 id="ldap-import-title">Importar un log LDAP</h2><p>Sube un log de ldapsearch hecho fuera (ldapsearch BOF, pyldapsearch o <code>keres ldap</code>) para guardarlo en la ficha. No se conecta con nadie.</p></div><button type="button" class="icon-button close-ldap-import" aria-label="Cerrar importación">×</button></div>
+    <label class="field">Fichero del log <small>.log o .txt</small><input id="ldap-import-file" type="file" accept=".log,.txt,text/plain" required></label>
+    <p id="ldap-import-error" class="form-error" role="alert" hidden></p>
+    <div class="dialog-bottom"><p>El log entra en la ficha como una consulta importada.</p><button id="launch-ldap-import" class="primary" type="submit">Importar</button></div>
+  </form>
+</dialog>
+<dialog id="ldap-query-dialog" aria-labelledby="ldap-query-title" class="wide-dialog">
+  <div class="dialog-heading"><div><h2 id="ldap-query-title">Consulta LDAP</h2><p>Busca en un controlador de dominio por LDAP (por defecto, LDAPS en 636) y ve el resultado aquí. Elige una consulta de la biblioteca para rellenar los campos y edítala. El log de lo que encuentres queda en la ficha para descargarlo (bofhound → BloodHound). Solo se conecta a una IP en alcance, recomprobada antes de conectar.</p></div><button type="button" class="icon-button close-ldap-query" aria-label="Cerrar consulta LDAP">×</button></div>
+  <p id="ldap-query-notice" class="notice" role="alert">No se verifica el certificado del DC: con un LDAPS sin verificar, quien esté en medio podría leer la contraseña del bind. Úsalo solo en redes de confianza.</p>
+  <form id="ldap-query-form">
+    <datalist id="ldap-dc-list"></datalist>
+    <div class="form-columns">
+      <label class="field">Controlador de dominio (IP) <small>Con 636 abierto, en alcance</small><input id="ldap-query-dc" list="ldap-dc-list" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="45" placeholder="10.0.0.5" required></label>
+      <label class="field">Usuario <small>usuario@dominio, DOMINIO\usuario o un DN</small><input id="ldap-query-user" maxlength="256" autocomplete="off" spellcheck="false" placeholder="ana@lab.local" required></label>
+    </div>
+    <div class="form-columns">
+      <label class="field">Puerto <small>636 para LDAPS, 389 para LDAP sin cifrar</small><input id="ldap-query-port" type="number" min="1" max="65535" value="636" required></label>
+      <label class="toggle"><input id="ldap-query-tls" type="checkbox" checked> Cifrar con TLS (LDAPS)</label>
+    </div>
+    <label class="field">Contraseña <small>No se guarda; solo en memoria durante la consulta</small><input id="ldap-query-pass" type="password" maxlength="256" autocomplete="off" required></label>
+    <label class="field">Consulta <small>Elige de la biblioteca CRTO y edita el filtro</small>
+      <select id="ldap-query-lib"><option value="">— Biblioteca de consultas (opcional) —</option></select>
+    </label>
+    <label class="field">Filtro LDAP <small>Igualdad, presencia, subcadena (<code>*</code>) y reglas (<code>:1.2.840.113556.1.4.803:=</code>)</small><textarea id="ldap-query-filter" rows="2" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="(objectClass=*)" required></textarea></label>
+    <p id="ldap-query-note" class="field-hint" hidden></p>
+    <details class="ldap-advanced">
+      <summary>Opciones avanzadas</summary>
+      <div class="form-columns">
+        <label class="field">Atributos <small>Separados por comas; vacío = todos. objectClass se mantiene para bofhound</small><input id="ldap-query-attrs" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="samAccountName, objectSid"></label>
+        <label class="field">Ámbito<select id="ldap-query-scope"><option value="2">Subárbol</option><option value="1">Un nivel</option><option value="0">Solo la base</option></select></label>
+      </div>
+      <label class="field">Base de búsqueda <small>Opcional; por defecto, la del rootDSE del DC</small><input id="ldap-query-base" maxlength="500" autocomplete="off" spellcheck="false" placeholder="DC=lab,DC=local"></label>
+    </details>
+    <p id="ldap-query-error" class="form-error" role="alert" hidden></p>
+    <div class="dialog-bottom"><p><button id="ldap-open-import" class="link-button" type="button">¿Ya tienes un log? Impórtalo</button></p><button id="launch-ldap-query" class="primary" type="submit">Consultar</button></div>
+  </form>
+  <section id="ldap-query-results" hidden aria-live="polite">
+    <div class="ldap-result-head"><strong id="ldap-query-summary"></strong><span class="ldap-result-actions"><span id="ldap-query-sent" class="badge"></span><a id="ldap-query-log" class="link-button" download hidden>Descargar log</a></span></div>
+    <p id="ldap-query-warnings" class="field-hint" hidden></p>
+    <div id="ldap-query-entries" class="ldap-entries"></div>
+  </section>
 </dialog>
 <dialog id="image-dialog" aria-label="Detalle de captura"><div class="image-heading"><div><strong id="image-title"></strong><p id="image-url"></p></div><button id="close-image" class="icon-button" aria-label="Cerrar captura">×</button></div><img id="full-image" alt="Captura ampliada"><div class="image-bottom"><span id="image-meta"></span><a id="image-download" class="secondary" download>Descargar imagen</a></div></dialog>
 <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-description">

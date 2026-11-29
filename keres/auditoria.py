@@ -734,6 +734,78 @@ def close_interrupted_scans(con) -> None:
                     "WHERE tipo = 'escaneo' AND estado IN ('en_cola', 'en_curso', 'deteniendo')", (now(),))
 
 
+# -- consultas LDAP --------------------------------------------------------------------------------------
+
+def ldap_status(con, ldap_id: str) -> dict | None:
+    row = con.execute("SELECT estado, error, opciones FROM ejecucion WHERE id = ? AND tipo = 'ldap'",
+                      (ldap_id,)).fetchone()
+    if row is None:
+        return None
+    return {"estado": row["estado"], "error": row["error"], "opciones": json.loads(row["opciones"])}
+
+
+def import_ldap_log(con, audit_id: str, filename: str, data: bytes, root: Path, consulta: dict | None = None) -> str:
+    """Crea una ejecución `ldap` ya completa a partir de un log hecho fuera: lo escribe en su carpeta como evidencia,
+    sin conectar con nadie. El log ya está validado por quien llama (ver ldap.validar_log).
+
+    Con `consulta` (dc, usuario, puerto, tls, filtro, total; nunca la contraseña) el log es de una consulta hecha desde
+    el portal y se registra como tal, no como importado."""
+    if not audit_exists(con, audit_id):
+        raise ValueError("La ficha no existe")
+    ldap_id, stamp = uuid.uuid4().hex, now()
+    if consulta is None:
+        nombre, opciones = f"LDAP importado · {filename}", {"origen": "importado", "fichero": filename}
+    else:
+        nombre = f"Consulta LDAP · {consulta['dc']}"
+        opciones = {"origen": "consulta"} | {clave: consulta[clave]
+                                             for clave in ("dc", "usuario", "puerto", "tls", "filtro", "total")}
+    destino = Path(root) / ldap_id / "ldap.log"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_bytes(data)
+    with con:
+        con.execute("INSERT INTO ejecucion (id, auditoria_id, tipo, origen_id, nombre, estado, opciones, creada, terminada) "
+                    "VALUES (?, ?, 'ldap', NULL, ?, 'completa', ?, ?, ?)",
+                    (ldap_id, audit_id, nombre[:120], json.dumps(opciones, ensure_ascii=False), stamp, stamp))
+        _evidence(con, ldap_id, "registro", destino, Path(root), stamp)
+    return ldap_id
+
+
+def ldap_log(con, ldap_id: str, root: Path) -> Path | None:
+    """La ruta del log de una consulta LDAP (su evidencia `registro`), o None si no la tiene."""
+    row = con.execute("SELECT v.ruta FROM evidencia v JOIN ejecucion e ON e.id = v.ejecucion_id "
+                      "WHERE v.ejecucion_id = ? AND e.tipo = 'ldap' AND v.tipo = 'registro' "
+                      "ORDER BY v.id DESC LIMIT 1", (ldap_id,)).fetchone()
+    if row is None:
+        return None
+    return (Path(root) / row["ruta"]).resolve()
+
+
+def ips_con_puerto(con, audit_id: str, puerto: int, protocolo: str = "tcp") -> list[str]:
+    """IP en alcance de la ficha con ese puerto abierto, para proponer controladores de dominio (636/tcp).
+
+    Solo las que están en alcance ahora mismo (la exclusión gana); ordenadas y sin repetir."""
+    alcance = scope(con, audit_id)
+    vistas = {row["ip"] for row in con.execute(
+        "SELECT DISTINCT a.ip FROM servicio s JOIN activo a ON a.id = s.activo_id "
+        "WHERE a.auditoria_id = ? AND s.protocolo = ? AND s.puerto = ?", (audit_id, protocolo, puerto))}
+    return sorted(ip for ip in vistas if alcance.status(ip) == alcance.IN)
+
+
+def ldap_runs(con, audit_id: str, limit: int = 50) -> list[dict]:
+    """Las consultas LDAP de la ficha, la última primero, con lo que la portada necesita de cada una."""
+    result = []
+    for row in con.execute("SELECT id, nombre, estado, error, opciones, creada, terminada FROM ejecucion "
+                           "WHERE auditoria_id = ? AND tipo = 'ldap' ORDER BY creada DESC, rowid DESC LIMIT ?",
+                           (audit_id, limit)):
+        opciones = json.loads(row["opciones"])
+        result.append({"id": row["id"], "nombre": row["nombre"], "estado": row["estado"], "error": row["error"] or "",
+                       "creada": row["creada"], "terminada": row["terminada"], "dc": opciones.get("dc", ""),
+                       "usuario": opciones.get("usuario", ""), "origen": opciones.get("origen", "consulta"),
+                       "puerto": opciones.get("puerto"), "tls": opciones.get("tls"),
+                       "filtro": opciones.get("filtro", ""), "total": opciones.get("total")})
+    return result
+
+
 def unimported_scans(con) -> list[dict]:
     """Escaneos interrumpidos que aún no produjeron ninguna importación: (id, ficha)."""
     return [{"id": row["id"], "auditoria_id": row["auditoria_id"]} for row in con.execute(
