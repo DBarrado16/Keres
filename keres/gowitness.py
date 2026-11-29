@@ -34,10 +34,10 @@ PROXY_LOG = "proxy.jsonl"
 SCHEME_PROXY_LOG = "proxy-esquema.jsonl"
 RETRY_PROXY_LOG = "proxy-reintento.jsonl"
 PROXY_LOGS = (PROXY_LOG, SCHEME_PROXY_LOG, RETRY_PROXY_LOG)
-# Motores de gowitness para manejar el navegador. gorod va primero: chromedp se
-# queda sin imagen en páginas que gorod captura (probado con scanme.nmap.org y
-# una espera de 3 s o más).
-DRIVERS = ("gorod", "chromedp")
+# Motores de gowitness para manejar el navegador. chromedp se queda sin imagen en
+# páginas que gorod captura (probado con scanme.nmap.org y una espera de 3 s o
+# más); esas las cubre el reintento con gorod.
+DRIVERS = ("chromedp", "gorod")  # el primero es el de por defecto (chromedp desde el 2026-11-16)
 GRAB_FAILED = "could not grab screenshot"
 WITNESS_FAILED = "failed to witness target"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent

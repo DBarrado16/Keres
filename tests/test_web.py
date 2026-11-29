@@ -1148,10 +1148,16 @@ class PortalTests(unittest.TestCase):
             calls.append((opts["driver"], log_name, list(urls)))
             fake_database(directory, urls)
         engine = blocked_gorod(calls, captured)
+        def create_gorod():  # gorod ya no es el motor por defecto: se pide
+            data = self.payload()
+            data["opciones"]["driver"] = "gorod"
+            status, content = self.request("/api/jobs", data)
+            self.assertEqual(status, 201, content)
+            return json.loads(content)
         with tempfile.TemporaryDirectory() as other:
             binary = Path(other) / "gowitness.exe"
             binary.write_bytes(b"gowitness 3.2.0")
-            first = self.create()
+            first = create_gorod()
             self.run_engine(first["id"], engine=engine, binary=str(binary))
             self.assertEqual(calls[0][0], "gorod")
             job = self.store.detail(first["id"])
@@ -1159,7 +1165,7 @@ class PortalTests(unittest.TestCase):
             self.assertIn(LEAKLESS_REASON, job["aviso"])
             # La siguiente captura ya no intenta gorod y explica por qué.
             tried = len(calls)
-            second = self.create()
+            second = create_gorod()
             self.run_engine(second["id"], engine=engine, binary=str(binary))
             self.assertEqual({c[0] for c in calls[tried:]}, {"chromedp"})
             self.assertIn(LEAKLESS_REASON, self.store.detail(second["id"])["aviso"])
@@ -1456,6 +1462,11 @@ class PortalTests(unittest.TestCase):
         page = self.request("/")[1]
         self.assertIn(b"0.0.0.0/0", page)
         self.assertIn("todos los rangos".encode(), page)
+
+    def test_browser_engine_defaults_to_chromedp(self):
+        # Decisión de Doro (2026-11-16): chromedp por defecto; gorod queda para el reintento y a elección.
+        self.assertEqual(web.options_from({})["driver"], "chromedp")
+        self.assertEqual(self.store.detail(self.create()["id"])["opciones"]["driver"], "chromedp")
 
     def test_url_bar_option_defaults_to_on(self):
         job = self.create()
@@ -1991,17 +2002,17 @@ class PortalTests(unittest.TestCase):
         directory = self.store.directory(job["id"])
         self.assertIn("--solo-rangos", self.command)
         self.assertEqual(self.command[self.command.index("--excluir") + 1], str(directory / "excluir.txt"))
-        # Por defecto, gorod y reintento con el otro motor.
-        self.assertEqual(self.command[self.command.index("--driver") + 1], "gorod")
+        # Por defecto, chromedp y reintento con el otro motor.
+        self.assertEqual(self.command[self.command.index("--driver") + 1], "chromedp")
         self.assertNotIn("--sin-reintento", self.command)
 
     def test_browser_engine_options_reach_the_engine(self):
         data = self.payload()
-        data["opciones"].update(driver="chromedp", reintentar=False)
+        data["opciones"].update(driver="gorod", reintentar=False)
         status, content = self.request("/api/jobs", data)
         self.assertEqual(status, 201, content)
         job = json.loads(content)
-        self.assertEqual((job["opciones"]["driver"], job["opciones"]["reintentar"]), ("chromedp", False))
+        self.assertEqual((job["opciones"]["driver"], job["opciones"]["reintentar"]), ("gorod", False))
         started = threading.Event()
         def run(command, **kwargs):
             self.command = command
@@ -2013,7 +2024,7 @@ class PortalTests(unittest.TestCase):
              patch("keres.web.subprocess.run", side_effect=run):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/start", {})[0], 202)
             self.assertTrue(started.wait(3))
-        self.assertEqual(self.command[self.command.index("--driver") + 1], "chromedp")
+        self.assertEqual(self.command[self.command.index("--driver") + 1], "gorod")
         self.assertIn("--sin-reintento", self.command)
         for invalid in ({"driver": "firefox"}, {"reintentar": "si"}):
             data = self.payload()

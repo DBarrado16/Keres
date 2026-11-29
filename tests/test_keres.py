@@ -301,20 +301,21 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(calls, [])
 
     def test_pages_without_image_are_retried_with_the_other_engine(self):
+        # Por defecto se captura con chromedp y lo que queda sin imagen se reintenta con gorod.
         with tempfile.TemporaryDirectory() as temporary:
             destination, calls = Path(temporary) / "salida", []
             code, output = self.run_with(destination, self.fake_engine(calls))
             self.assertEqual(code, 0, output)
             self.assertEqual([c for c in calls if c[1] == gowitness.RETRY_LOG], [
-                ("chromedp", gowitness.RETRY_LOG, ["https://10.10.5.10/"]),
-                ("chromedp", gowitness.RETRY_LOG, ["https://192.168.1.8/"]),
+                ("gorod", gowitness.RETRY_LOG, ["https://10.10.5.10/"]),
+                ("gorod", gowitness.RETRY_LOG, ["https://192.168.1.8/"]),
             ])
-            self.assertTrue(all(c[0] == "gorod" for c in calls if c[1] == gowitness.LOG_NAME))
+            self.assertTrue(all(c[0] == "chromedp" for c in calls if c[1] == gowitness.LOG_NAME))
             data = report.load_manifest(destination)
-            self.assertEqual((data["estado"], data["opciones"]["driver"], data["opciones"]["retry"]), ("completa", "gorod", True))
+            self.assertEqual((data["estado"], data["opciones"]["driver"], data["opciones"]["retry"]), ("completa", "chromedp", True))
             titles = {r["url"]: r["titulo"] for g in data["grupos"] for r in g["resultados"]}
             self.assertEqual(titles["https://10.10.5.10/"], "Con imagen")
-            self.assertIn("se reintentan con el motor chromedp", output)
+            self.assertIn("se reintentan con el motor gorod", output)
 
     def test_retry_can_be_disabled_and_reports_when_it_also_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -599,7 +600,7 @@ class WorkflowTests(unittest.TestCase):
             def engine(*args):
                 shown.append(report.load_manifest(destination).get("aviso", ""))  # lo que ve el portal
                 return inner(*args)
-            code, output = self.run_with(destination, blocked_gorod(calls, engine))
+            code, output = self.run_with(destination, blocked_gorod(calls, engine), ["--driver", "gorod"])
             self.assertIn(LEAKLESS_REASON, shown[0])  # ya mientras se repite la subred
             # Un solo intento con gorod; esa subred y las demás van con chromedp, sin reintentos con gorod.
             self.assertEqual([c[:2] for c in calls], [("gorod", gowitness.LOG_NAME)] + [("chromedp", gowitness.LOG_NAME)] * 3)
@@ -620,7 +621,7 @@ class WorkflowTests(unittest.TestCase):
                     (Path(directory) / log_name).write_text(
                         'ERRO failed to witness target target=http://10.10.6.20:8443/ err="page load error net::ERR_EMPTY_RESPONSE"\n',
                         encoding="utf-8")
-            self.run_with(Path(temporary) / "salida", blocked_gorod(calls, engine), ["--puertos", "8443=http"])
+            self.run_with(Path(temporary) / "salida", blocked_gorod(calls, engine), ["--puertos", "8443=http", "--driver", "gorod"])
             self.assertEqual([c for c in calls if c[1] == gowitness.SCHEME_LOG],
                              [("chromedp", gowitness.SCHEME_LOG, ["https://10.10.6.20:8443/"])])
 
@@ -631,7 +632,7 @@ class WorkflowTests(unittest.TestCase):
             def scan(*args, **kwargs):
                 stop.touch()  # el operador pide parar mientras gorod intenta arrancar
                 return blocked(*args, **kwargs)
-            self.run_with(Path(temporary) / "salida", scan, ["--stop-file", str(stop)])
+            self.run_with(Path(temporary) / "salida", scan, ["--stop-file", str(stop), "--driver", "gorod"])
             self.assertEqual([c[0] for c in calls], ["gorod"])  # sin repetir con chromedp
 
     def test_blocked_gorod_retry_is_tried_only_once(self):
@@ -649,7 +650,7 @@ class WorkflowTests(unittest.TestCase):
             raise subprocess.CalledProcessError(1, ["gowitness"])
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "salida"
-            code, output = self.run_with(destination, blocked_gorod([], broken))
+            code, output = self.run_with(destination, blocked_gorod([], broken), ["--driver", "gorod"])
             self.assertEqual(code, 1, output)
             data = report.load_manifest(destination)
             self.assertTrue(all(g["estado"] == "error" for g in data["grupos"]))
@@ -678,7 +679,7 @@ class WorkflowTests(unittest.TestCase):
             def run(name):
                 calls = []
                 code, output = self.run_with(folder / name, blocked_gorod(calls, self.fake_engine(calls)),
-                                             ["--memoria-motor", str(memory)], binary=str(binary))
+                                             ["--memoria-motor", str(memory), "--driver", "gorod"], binary=str(binary))
                 self.assertEqual(code, 3, output)
                 return [c[0] for c in calls], report.load_manifest(folder / name)
             drivers, _ = run("primera")
@@ -790,7 +791,7 @@ class WorkflowTests(unittest.TestCase):
                     })
                 self.assertNotIn("__COMPAT_LAYER", run.call_args.kwargs["env"])
                 command = run.call_args.args[0]
-                self.assertEqual(command[command.index("--driver") + 1], "gorod")
+                self.assertEqual(command[command.index("--driver") + 1], "chromedp")
                 self.assertEqual(os.environ["__COMPAT_LAYER"], "DetectorsAppHealth")
                 self.assertEqual((Path(temporary) / "urls.txt").read_text().strip(), "http://127.0.0.1:80/")
 
