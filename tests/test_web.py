@@ -425,7 +425,8 @@ class PortalTests(unittest.TestCase):
 
     def test_names_discovery_stores_results(self):
         job = self.create()
-        def sweep(addresses, mode, domain="", *, scope=None, timeout=2.0, delay=0.0, workers=4, stop=None, progress=None):
+        def sweep(addresses, mode, domain="", *, scope=None, server=None, timeout=2.0, delay=0.0, workers=4, stop=None,
+                  progress=None, tcp=False, conectar=None):
             return [{"ip": a, "encontrado": True, "nombre": "host-" + a.split(".")[-1], "detalle": "", "error": ""} for a in addresses[:1]]
         with patch("keres.web.descubrimiento.sweep", side_effect=sweep):
             self.assertEqual(self.request("/api/jobs/" + job["id"] + "/descubrir", {"modo": "nombres"})[0], 202)
@@ -434,10 +435,36 @@ class PortalTests(unittest.TestCase):
         self.assertTrue(detail["descubrimiento_resultados"])
         self.assertTrue(all(r["modo"] == "nombres" for r in detail["descubrimiento_resultados"]))
 
+    def test_discovery_server_transport_and_delay_are_checked_and_used(self):
+        job = self.create()  # ficha con incluir 10.10.0.0/17
+        llamadas = []
+        def sweep(addresses, mode, domain="", *, scope=None, server=None, delay=0.0, tcp=False, stop=None, progress=None):
+            llamadas.append((mode, server, tcp, delay))
+            return [{"ip": addresses[0], "encontrado": True, "nombre": "", "detalle": "correcta", "error": ""}]
+        url = "/api/jobs/" + job["id"] + "/descubrir"
+        with patch("keres.web.descubrimiento.sweep", side_effect=sweep):
+            # Preguntar a un servidor es conectar con él: fuera de alcance, no se encola.
+            self.assertEqual(self.request(url, {"modo": "nombres", "servidor": "8.8.8.8"})[0], 409)
+            for mal in ({"servidor": "no-es-ip"}, {"tcp": True}, {"tcp": "si"}, {"espera": 11}, {"espera": -1},
+                        {"espera": True}):
+                self.assertEqual(self.request(url, {"modo": "nombres"} | mal)[0], 400, mal)
+            self.assertEqual(llamadas, [])
+            self.assertEqual(self.request(url, {"modo": "nombres", "servidor": " 10.10.0.53 ", "tcp": True})[0], 202)
+            self.settled_discovery(job["id"])
+            self.assertEqual(self.request(url, {"modo": "servidores", "tcp": True, "espera": 0.5})[0], 202)
+            self.settled_discovery(job["id"])
+        self.assertEqual(llamadas, [("nombres", "10.10.0.53", True, 0.0), ("servidores", None, True, 0.5)])
+        with closing(self.store.database()) as con:
+            protocolos = [r["protocolo"] for r in con.execute(
+                "SELECT s.protocolo FROM observacion o JOIN servicio s ON s.id = o.servicio_id "
+                "JOIN ejecucion e ON e.id = o.ejecucion_id WHERE e.tipo = 'descubrimiento'")]
+        self.assertEqual(protocolos, ["tcp"])
+
     def test_a_host_excluded_mid_sweep_is_not_queried(self):
         job = self.create()  # ficha con incluir 10.10.0.0/17
         consultados, started, release = [], threading.Event(), threading.Event()
-        def sweep(addresses, mode, domain="", *, scope=None, timeout=2.0, delay=0.0, workers=4, stop=None, progress=None):
+        def sweep(addresses, mode, domain="", *, scope=None, server=None, timeout=2.0, delay=0.0, workers=4, stop=None,
+                  progress=None, tcp=False, conectar=None):
             for ip in addresses:
                 if scope.status(ip) != web.targets.Scope.IN:  # el portal pasa un alcance VIVO
                     continue
@@ -475,7 +502,8 @@ class PortalTests(unittest.TestCase):
         job = self.create()
         started, release = threading.Event(), threading.Event()
         release.set()  # el primer descubrimiento termina sin esperar
-        def sweep(addresses, mode, domain="", *, scope=None, timeout=2.0, delay=0.0, workers=4, stop=None, progress=None):
+        def sweep(addresses, mode, domain="", *, scope=None, server=None, timeout=2.0, delay=0.0, workers=4, stop=None,
+                  progress=None, tcp=False, conectar=None):
             started.set(); release.wait(10)
             # Como el sweep real: lo que no se consultó por la parada no aparece.
             return [] if stop() else [{"ip": a, "encontrado": True, "nombre": "host", "detalle": "", "error": ""} for a in addresses]

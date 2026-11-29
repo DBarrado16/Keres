@@ -731,7 +731,9 @@ def link_scan_import(con, scan_id: str, import_id: str) -> None:
 
 
 def finish_discovery(con, disc_id: str, rows: list[dict]) -> None:
-    """Vuelca lo encontrado a observaciones (nombres y servidores DNS) y da el descubrimiento por completo."""
+    """Vuelca lo encontrado a observaciones (nombres y servidores DNS) y da el descubrimiento por completo.
+
+    Un servidor DNS es un servicio 53 udp o, si la fila lleva `"protocolo": "tcp"` (se preguntó por TCP), tcp."""
     audit_id = con.execute("SELECT auditoria_id FROM ejecucion WHERE id = ?", (disc_id,)).fetchone()["auditoria_id"]
     with con:
         for row in rows:
@@ -743,9 +745,10 @@ def finish_discovery(con, disc_id: str, rows: list[dict]) -> None:
                 con.execute("INSERT INTO observacion_activo (ejecucion_id, activo_id, nombres, scripts) VALUES (?, ?, ?, '[]')",
                             (disc_id, asset, json.dumps([row["nombre"]], ensure_ascii=False)))
             else:
-                service = _id(con, "SELECT id FROM servicio WHERE activo_id = ? AND protocolo = 'udp' AND puerto = 53",
-                              "INSERT INTO servicio (activo_id, protocolo, puerto) VALUES (?, 'udp', 53) ON CONFLICT DO NOTHING",
-                              (asset,))
+                protocolo = "tcp" if row.get("protocolo") == "tcp" else "udp"
+                service = _id(con, "SELECT id FROM servicio WHERE activo_id = ? AND protocolo = ? AND puerto = 53",
+                              "INSERT INTO servicio (activo_id, protocolo, puerto) VALUES (?, ?, 53) ON CONFLICT DO NOTHING",
+                              (asset, protocolo))
                 con.execute("INSERT INTO observacion (ejecucion_id, servicio_id, nombre, tunel, producto, version, detalle, cpe, scripts) "
                             "VALUES (?, ?, 'domain', '', '', '', ?, '[]', '[]')", (disc_id, service, row["detalle"]))
         _set_state(con, disc_id, "completa")

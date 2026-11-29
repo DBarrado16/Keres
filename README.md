@@ -237,10 +237,15 @@ Para probarlo de verdad necesitas servicios reales en las IP en alcance (un labo
 
 La pestaña **Descubrimiento** de una ejecución pregunta, sobre las IP en alcance de la ficha, en uno de dos modos (como `nslookup`):
 
-- **Nombres (DNS inverso):** le pide a cada IP su nombre al resolvedor del sistema. **No conecta** con los objetivos.
-- **Servidores DNS:** le pregunta a cada IP, por **UDP 53**, por un dominio de sondeo, para ver cuáles responden como servidor DNS. **Esto sí conecta**, así que solo toca IP en alcance (recomprobado en vivo antes de cada consulta). El dominio de sondeo se fija al arrancar con `--dns-dominio` (por defecto `example.com`).
+- **Nombres (DNS inverso):** le pide a cada IP su nombre al resolvedor del sistema, o al servidor DNS que escribas (tiene que estar en alcance). **No conecta** con los objetivos.
+- **Servidores DNS:** le pregunta a cada IP, por el **puerto 53**, por un dominio de sondeo, para ver cuáles responden como servidor DNS. **Esto sí conecta**, así que solo toca IP en alcance (recomprobado en vivo antes de cada consulta). El dominio de sondeo se fija al arrancar con `--dns-dominio` (por defecto `example.com`).
 
-Lo encontrado se guarda como observaciones de esa ejecución: los nombres en el activo, y cada servidor DNS como un servicio `udp/53`. Va por la misma cola que las capturas y el análisis, con su progreso, y se puede parar.
+Junto al **Servidor DNS** se elige el transporte y el ritmo:
+
+- **Por TCP:** las consultas van por TCP 53 en vez de UDP. Para el DNS inverso hace falta entonces un servidor DNS: el resolvedor del sistema pregunta por su cuenta.
+- **Espera entre consultas (s):** pausa entre el inicio de una consulta y el de la siguiente, de 0 a 10 segundos, para no saturar el servidor DNS ni hacer ruido.
+
+Lo encontrado se guarda como observaciones de esa ejecución: los nombres en el activo, y cada servidor DNS como un servicio `udp/53` (o `tcp/53` si se preguntó por TCP). Va por la misma cola que las capturas y el análisis, con su progreso, y se puede parar.
 
 Para no teclear la subred a mano, el botón **Detectar mis redes** —en el formulario de la ficha y en esta pestaña— lee las interfaces de **tu propio equipo** (`ipconfig` en Windows, `ip addr` en Linux) y propone sus subredes como alcance. Solo mira tu equipo, no conecta con nada, y tú revisas lo que propone antes de guardarlo.
 

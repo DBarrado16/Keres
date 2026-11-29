@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import ipaddress
 import json
+import math
 import mimetypes
 import os
 from pathlib import Path
@@ -113,6 +114,16 @@ def write_scope_files(directory, scope):
 
 
 LIVE_SCOPE = "alcance-vivo.json"
+
+MAX_ESPERA_DNS = 10.0  # segundos entre consultas DNS, como mucho
+
+
+def _espera_dns(valor) -> float:
+    """La pausa entre consultas DNS en segundos (0 a MAX_ESPERA_DNS); ValueError si no es un número de ese tramo."""
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)) or not math.isfinite(valor) \
+            or not 0 <= valor <= MAX_ESPERA_DNS:
+        raise ValueError(f"La espera entre consultas va de 0 a {MAX_ESPERA_DNS:g} segundos")
+    return float(valor)
 
 
 def write_live_scope(directory, scope):
@@ -1863,9 +1874,20 @@ class PortalStore:
 
     def discover(self, job_id, payload=None):
         """Encola el descubrimiento DNS de los hosts en alcance; solo lee la base al encolar."""
-        modo = payload.get("modo", "nombres") if isinstance(payload, dict) else "nombres"
+        payload = payload if isinstance(payload, dict) else {}
+        modo = payload.get("modo", "nombres")
         if modo not in descubrimiento.MODES:
             raise ValueError(f"Modo de descubrimiento desconocido: {modo}")
+        servidor = payload.get("servidor") if modo == "nombres" else None
+        servidor = descubrimiento.check_server(servidor) if servidor and str(servidor).strip() else None
+        tcp = payload.get("tcp", False)
+        if not isinstance(tcp, bool):
+            raise ValueError("«tcp» va como verdadero o falso")
+        espera = _espera_dns(payload.get("espera", 0))
+        if tcp and modo == "nombres" and servidor is None:
+            raise ValueError(descubrimiento.SIN_SERVIDOR_TCP)
+        opciones = ({"modo": modo} | ({"servidor": servidor} if servidor else {}) | ({"tcp": True} if tcp else {})
+                    | ({"espera": espera} if espera else {}))
         with self.lock:
             meta = self._meta(job_id)
             if self.closing or meta["estado"] in ACTIVE:
@@ -1874,10 +1896,14 @@ class PortalStore:
                 estado = auditoria.discovery_status(con, job_id)
                 if estado and estado["estado"] in ACTIVE:
                     raise Conflict("Ya hay un descubrimiento de esta ejecución en marcha.")
-                if not auditoria.scope(con, auditoria.audit_of(con, job_id)).include:
+                alcance = auditoria.scope(con, auditoria.audit_of(con, job_id))
+                if not alcance.include:
                     raise Conflict("Define el alcance de la ficha antes de descubrir.")
-                disc_id = auditoria.start_discovery(con, job_id, {"modo": modo})
-            self.pending.put(("descubrimiento", (job_id, disc_id, modo)))
+                # Preguntar a un servidor DNS es conectar con él: tiene que estar en alcance (se recomprueba en cada consulta).
+                if servidor and alcance.status(servidor) != alcance.IN:
+                    raise Conflict(f"El servidor DNS {servidor} no está en el alcance de la ficha.")
+                disc_id = auditoria.start_discovery(con, job_id, opciones)
+            self.pending.put(("descubrimiento", (job_id, disc_id, opciones)))
         return self.detail(job_id)
 
     def stop_discovery(self, job_id):
@@ -1888,9 +1914,9 @@ class PortalStore:
                     raise Conflict("Esta ejecución no tiene un descubrimiento en marcha.")
         return self.detail(job_id)
 
-    def _run_discovery(self, job_id, disc_id, modo):
+    def _run_discovery(self, job_id, disc_id, opciones):
         try:
-            self._discover(job_id, disc_id, modo)
+            self._discover(job_id, disc_id, opciones)
         except Exception as exc:
             print(f"Error del portal: no se pudo completar el descubrimiento de {job_id}: {exc}", file=sys.stderr)
             try:
@@ -1900,7 +1926,8 @@ class PortalStore:
             except Exception as again:
                 print(f"Error del portal: no se pudo cerrar el descubrimiento de {job_id}: {again}", file=sys.stderr)
 
-    def _discover(self, job_id, disc_id, modo):
+    def _discover(self, job_id, disc_id, opciones):
+        modo, tcp = opciones["modo"], bool(opciones.get("tcp"))
         with closing(self.database()) as con:
             if not auditoria.begin_discovery(con, disc_id):
                 return  # se canceló en la cola, o otro lo sustituyó
@@ -1925,8 +1952,9 @@ class PortalStore:
 
         try:
             direcciones = descubrimiento.expand([str(n) for n in alcance.include])
-            filas = descubrimiento.sweep(direcciones, modo, self.dns_dominio, scope=vivo, stop=parar, progress=avance)
-            rows = [fila | {"modo": modo} for fila in filas]
+            filas = descubrimiento.sweep(direcciones, modo, self.dns_dominio, scope=vivo, server=opciones.get("servidor"),
+                                         delay=opciones.get("espera", 0.0), tcp=tcp, stop=parar, progress=avance)
+            rows = [fila | {"modo": modo, "protocolo": "tcp" if tcp else "udp"} for fila in filas]
             state, error = "completa", ""
             if detenido.is_set():
                 # sweep no lanza al parar: devuelve lo consultado hasta ahí. A medias no sustituye al anterior.

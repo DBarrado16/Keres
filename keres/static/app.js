@@ -388,7 +388,8 @@ function render() {
   $("discover-job").textContent = discovering ? (discProgress ? `Descubriendo ${discProgress.hechas} de ${discProgress.total}…` : "Descubriendo…")
     : disc ? "Volver a descubrir" : "Descubrir";
   $("discover-job").title = running ? "Espera a que termine la captura" : "";
-  $("discovery-mode").disabled = mutating || discovering;
+  for (const id of ["discovery-mode", "dns-server", "dns-tcp", "dns-espera"]) $(id).disabled = mutating || discovering;
+  $("discovery-server-field").hidden = $("discovery-mode").value !== "nombres";
   $("stop-discovery").hidden = !discovering;
   $("stop-discovery").disabled = mutating || disc?.estado === "deteniendo";
   $("stop-discovery").textContent = disc?.estado === "en_cola" ? "Cancelar descubrimiento" : disc?.estado === "deteniendo" ? "Parada solicitada…" : "Detener";
@@ -941,7 +942,19 @@ $("test-credentials").addEventListener("click", () => {
 $("stop-credentials").addEventListener("click", () => action("detener-credenciales"));
 $("cross-vulns").addEventListener("click", () => action("cruzar-vulnerabilidades"));
 $("stop-vulns").addEventListener("click", () => action("detener-vulnerabilidades"));
-$("discover-job").addEventListener("click", () => action("descubrir", {modo: $("discovery-mode").value}));
+$("discover-job").addEventListener("click", () => {
+  // Servidor DNS (solo nombres), por TCP y la espera entre consultas. El portal lo vuelve a comprobar todo.
+  const modo = $("discovery-mode").value, servidor = $("dns-server").value.trim(), tcp = $("dns-tcp").checked;
+  const espera = Number($("dns-espera").value || 0);
+  if (!Number.isFinite(espera) || espera < 0 || espera > 10) {
+    notice("La espera entre consultas va de 0 a 10 segundos."); $("dns-espera").focus(); return;
+  }
+  if (modo === "nombres" && tcp && !servidor) {
+    notice("Por TCP hace falta un servidor DNS: el resolvedor de este equipo no sirve."); $("dns-server").focus(); return;
+  }
+  action("descubrir", {modo, tcp, ...(espera > 0 ? {espera} : {}), ...(modo === "nombres" && servidor ? {servidor} : {})});
+});
+$("discovery-mode").addEventListener("change", () => { $("discovery-server-field").hidden = $("discovery-mode").value !== "nombres"; });
 $("stop-discovery").addEventListener("click", () => action("detener-descubrimiento"));
 async function detectNetworks(fill) {
   // Lee las interfaces, las rutas de VPN y Tailscale del equipo (solo sugiere); el alcance lo revisa el usuario.
