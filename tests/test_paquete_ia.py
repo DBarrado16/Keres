@@ -128,6 +128,40 @@ class PaqueteIATests(unittest.TestCase):
         self.assertNotIn("198.51.100.7", texto)
         self.assertNotIn("apache", texto)
 
+    def descubrir(self, filas):
+        disc = auditoria.start_discovery(self.con, self.audit, {"modo": filas[0]["modo"]}, "DNS")
+        auditoria.begin_discovery(self.con, disc)
+        auditoria.finish_discovery(self.con, disc, [{"ip": "192.0.2.10", "encontrado": True, "nombre": "",
+                                                     "detalle": "", "error": ""} | fila for fila in filas])
+
+    def test_el_descubrimiento_dns_suma_nombres_sin_tapar_al_nmap(self):
+        antes = auditoria.paquete_ia(self.con, self.audit, self.root)["activos"][0]
+        self.descubrir([{"modo": "nombres", "nombre": "dc.ejemplo.test"}])
+        activo = auditoria.paquete_ia(self.con, self.audit, self.root)["activos"][0]
+        self.assertEqual(activo["nombres"], antes["nombres"] + ["dc.ejemplo.test"])
+        self.assertEqual((activo["nmap_xml"], activo["scripts"]), (antes["nmap_xml"], antes["scripts"]))
+        # Otro descubrimiento no borra el primero de la ficha: de cada activo vale el último, sin repetir.
+        self.descubrir([{"modo": "nombres", "nombre": "nuevo.ejemplo.test"}])
+        activo = auditoria.paquete_ia(self.con, self.audit, self.root)["activos"][0]
+        self.assertEqual(activo["nombres"], antes["nombres"] + ["nuevo.ejemplo.test"])
+        self.assertEqual([f["nombre"] for f in auditoria.discovery_results(self.con, self.audit)], ["nuevo.ejemplo.test"])
+
+    def test_un_servidor_dns_descubierto_no_tapa_el_servicio_del_nmap(self):
+        puerto = auditoria.paquete_ia(self.con, self.audit, self.root)["activos"][0]["servicios"][0]
+        con_53 = {"puerto": 53, "protocolo": "udp"}
+        self.descubrir([{"modo": "servidores", "detalle": "correcta"}])
+        # El Nmap lo ve después como servicio con producto, y un descubrimiento posterior no lo tapa.
+        path = self.root / "jueves" / "nmap.xml"
+        path.parent.mkdir()
+        path.write_text(XML.replace(f'portid="{puerto["puerto"]}"', 'portid="53"'), encoding="utf-8")
+        auditoria.import_nmap(self.con, self.audit, "jueves", "Nmap jueves",
+                              parser.merge([parser.parse_file(path)]), [path], self.root)
+        self.descubrir([{"modo": "servidores", "protocolo": puerto["protocolo"], "detalle": "correcta"}])
+        servicios = auditoria.paquete_ia(self.con, self.audit, self.root)["activos"][0]["servicios"]
+        servicio = next(s for s in servicios if (s["puerto"], s["protocolo"]) == (53, puerto["protocolo"]))
+        self.assertEqual(servicio["producto"], puerto["producto"])
+        self.assertTrue(any((s["puerto"], s["protocolo"]) == (con_53["puerto"], con_53["protocolo"]) for s in servicios))
+
     def test_la_exclusion_gana(self):
         auditoria.update_audit(self.con, self.audit, "Cliente", "192.0.2.0/24", "192.0.2.10")
         paquete = auditoria.paquete_ia(self.con, self.audit, self.root)
