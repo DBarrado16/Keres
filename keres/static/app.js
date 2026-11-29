@@ -161,7 +161,7 @@ function openScan() {
   $("scan-capture").checked = false;
   llevarOpcionesCaptura($("scan-capture-options"));
   $("capture-options").open = true;  // aquí solo aparecen al pedir captura: se enseñan ya desplegadas
-  $("scan-capture-options").hidden = true;
+  $("scan-capture-options").hidden = $("scan-capture-options").disabled = true;  // desactivado: no se valida oculto
   $("scan-name").value = "";
   $("scan-error").hidden = true;
   scanBlocked = !ranges.length ? "La ficha no tiene alcance IPv4 que escanear. Añade rangos con «Editar ficha»."
@@ -1040,7 +1040,7 @@ document.querySelector(".close-scan").addEventListener("click", () => $("scan-di
 $("scan-form").addEventListener("change", event => {
   // Las opciones de captura no cambian lo que se escanea: no hace falta recalcular el resumen.
   if (event.target.closest("#capture-options")) return;
-  $("scan-capture-options").hidden = !$("scan-capture").checked;
+  $("scan-capture-options").hidden = $("scan-capture-options").disabled = !$("scan-capture").checked;
   updateScanSummary();
 });
 $("scan-form").addEventListener("submit", async event => {
