@@ -1530,8 +1530,8 @@ class PortalStore:
                 auditoria.set_state(con, test_id, state, error)
 
     def networks(self):
-        """Subredes de este equipo, para proponerlas como alcance. Solo mira las interfaces locales."""
-        return {"redes": redes.detectar()}
+        """Subredes de este equipo y lo que alcanza por su VPN, para proponerlo como alcance. No conecta con nada."""
+        return redes.detectar_todo()
 
     def add_credential(self, payload):
         """Añade una credencial de fábrica al catálogo compartido y lo recarga. Solo lee del payload."""

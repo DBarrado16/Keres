@@ -455,9 +455,12 @@ class PortalTests(unittest.TestCase):
         self.assertNotIn("10.10.0.2", consultados)
 
     def test_networks_route_lists_detected_subnets(self):
-        with patch("keres.web.redes.detectar", return_value=["10.30.4.0/24"]):
+        detectado = {"redes": ["10.30.4.0/24"], "vpn": [
+            {"red": "100.70.0.2", "tipo": "maquina", "nombre": "portatil", "so": "windows", "dueno": "auditor@ejemplo.test",
+             "en_linea": True, "ajena": False, "propuesta": True}]}
+        with patch("keres.web.redes.detectar_todo", return_value=detectado):
             status, content = self.request("/api/redes")
-        self.assertEqual((status, json.loads(content)), (200, {"redes": ["10.30.4.0/24"]}))
+        self.assertEqual((status, json.loads(content)), (200, detectado))
 
     def test_a_sweep_error_ends_the_discovery_in_error(self):
         job = self.create()

@@ -64,7 +64,7 @@ No hace falta entorno virtual ni `pip install`: Keres solo usa la librería est�
 
 Los mismos pasos con estas diferencias: usa `python3` (`python3 -m keres instalar` descarga el binario de Linux y le da permiso de ejecución), instala Chromium con `sudo apt install chromium` y arranca el portal con `python3 -m keres web --abrir`. Probado en Kali sobre WSL 2 (ver «Detalles y límites»).
 
-**Desde WSL.** `python3 -m keres` arranca el portal y lo abre en el navegador de Windows, en `http://127.0.0.1:8787`: WSL 2 reenvía ese puerto al equipo. Si en Windows ya hay otro portal abierto en ese puerto, el navegador verá el de Windows y no el de WSL: ciérralo o arranca el de WSL con `--puerto`. Chromium hace falta igualmente dentro de WSL, porque las capturas las hace el navegador de Linux. **Detectar mis redes** propone la red virtual de WSL, no la de tu equipo: escribe el alcance a mano.
+**Desde WSL.** `python3 -m keres` arranca el portal y lo abre en el navegador de Windows, en `http://127.0.0.1:8787`: WSL 2 reenvía ese puerto al equipo. Si en Windows ya hay otro portal abierto en ese puerto, el navegador verá el de Windows y no el de WSL: ciérralo o arranca el de WSL con `--puerto`. Chromium hace falta igualmente dentro de WSL, porque las capturas las hace el navegador de Linux. **Detectar mis redes** propone la red virtual de WSL, no la de tu equipo: escribe el alcance a mano. Su sección de VPN sí sirve para Tailscale: si en Linux no está su CLI, usa el de Windows (`/mnt/c/Program Files/Tailscale/tailscale.exe`). Las rutas de otras VPN de Windows no se ven desde WSL (en modo *mirrored* sus interfaces se llaman `ethN`).
 
 ### Para testers (WSL)
 
@@ -242,7 +242,12 @@ La pestaña **Descubrimiento** de una ejecución pregunta, sobre las IP en alcan
 
 Lo encontrado se guarda como observaciones de esa ejecución: los nombres en el activo, y cada servidor DNS como un servicio `udp/53`. Va por la misma cola que las capturas y el análisis, con su progreso, y se puede parar.
 
-Para no teclear la subred a mano, el botón **Detectar mis redes** —en el formulario de la ficha y en esta pestaña— lee las interfaces de **tu propio equipo** (`ipconfig` en Windows, `ip addr` en Linux) y propone sus subredes como alcance. Solo mira las interfaces locales, no conecta con nada, y tú revisas lo que propone antes de guardarlo.
+Para no teclear la subred a mano, el botón **Detectar mis redes** —en el formulario de la ficha y en esta pestaña— lee las interfaces de **tu propio equipo** (`ipconfig` en Windows, `ip addr` en Linux) y propone sus subredes como alcance. Solo mira tu equipo, no conecta con nada, y tú revisas lo que propone antes de guardarlo.
+
+Debajo aparece **Detectadas por VPN**, con lo que alcanzas por tu VPN (si no hay ninguna, la sección no sale):
+
+- **Tailscale.** Pregunta al servicio local (`tailscale status --json`, en `C:\Program Files\Tailscale\tailscale.exe` o `/usr/bin/tailscale`) por las máquinas del tailnet y las subredes que anuncian. Se añaden a los rangos, con «# Tailscale: nombre», **solo las tuyas y en línea**; las de otros usuarios (nodos compartidos o etiquetados) y las desconectadas salen en la lista, marcadas y sin añadir. Tu propia IP de Tailscale y el /10 de su interfaz ya no se proponen como red del equipo.
+- **Otras VPN** (OpenVPN, WireGuard, FortiClient, AnyConnect, GlobalProtect…). Lee tu tabla de rutas (`route print -4` con `ipconfig /all` en Windows, `ip -4 route` en Linux) y añade, con «# VPN: interfaz», las redes que van por una interfaz de VPN, sin la ruta por defecto. La interfaz se reconoce por su nombre (`tun0`, `wg0`…) o, en Windows, por el nombre o la descripción del adaptador: una VPN con un adaptador de nombre poco común no sale, y una VPN integrada de Windows solo si su nombre lleva «VPN» o «PPP».
 
 ## Escaneo con Nmap
 

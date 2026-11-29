@@ -48,6 +48,21 @@ let audits = [], currentAudit = "", editingAudit = null, resumeUpload = false, f
 try { currentAudit = localStorage.getItem("keres-audit") || localStorage.getItem("dedalo-audit") || ""; } catch {}
 const auditById = (id) => audits.find(audit => audit.id === id);
 const scopeLines = (rules) => rules.map(rule => rule.cidr + (rule.motivo ? "  # " + rule.motivo : "")).join("\n");
+// Texto de fuera (Tailscale, rutas): recortado, sin caracteres de control y siempre como nodo de texto.
+const cortar = (valor, largo = 120) => {
+  const texto = String(valor ?? "").replace(/[\x00-\x1f\x7f]/g, " ").trim();
+  return texto.length > largo ? texto.slice(0, largo - 1) + "…" : texto;
+};
+function nodo(etiqueta, props = {}, ...hijos) {
+  const n = document.createElement(etiqueta);
+  for (const [clave, valor] of Object.entries(props)) {
+    if (clave === "class") n.className = valor;
+    else if (clave === "text") n.textContent = valor;
+    else n.setAttribute(clave, valor);
+  }
+  for (const hijo of hijos.flat()) if (hijo != null) n.append(hijo instanceof Node ? hijo : document.createTextNode(String(hijo)));
+  return n;
+}
 const scopeTag = (value) => value === "excluida" ? '<span class="scope-tag excluded">Excluida</span>' : value === "fuera" ? '<span class="scope-tag">Fuera de alcance</span>' : "";
 const dateText = (value) => new Date(value).toLocaleString("es-ES", {day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"});
 const rangeText = (value) => value === "fuera_de_rango" ? "Fuera de rango" : value;
@@ -780,6 +795,8 @@ function openAudit(audit, message = "") {
   $("audit-include").value = audit ? scopeLines(audit.incluir) : "";
   $("audit-exclude").value = audit ? scopeLines(audit.excluir) : "";
   $("audit-include-file").value = "";
+  $("detect-vpn").hidden = true;
+  $("detect-vpn-list").replaceChildren();
   $("audit-error").textContent = message;
   $("audit-error").hidden = !message;
   $("audit-dialog").showModal();
@@ -927,20 +944,44 @@ $("stop-vulns").addEventListener("click", () => action("detener-vulnerabilidades
 $("discover-job").addEventListener("click", () => action("descubrir", {modo: $("discovery-mode").value}));
 $("stop-discovery").addEventListener("click", () => action("detener-descubrimiento"));
 async function detectNetworks(fill) {
-  // Lee las interfaces del equipo (solo sugiere); el alcance lo revisa y edita el usuario.
+  // Lee las interfaces, las rutas de VPN y Tailscale del equipo (solo sugiere); el alcance lo revisa el usuario.
+  $("detect-vpn").hidden = true;          // la lista de un clic anterior no sobrevive a uno que no encuentra nada
   try {
     const data = await request("/api/redes");
-    if (!data.redes.length) { notice("No se detectaron redes en este equipo; escríbelas a mano."); return; }
-    fill(data.redes);
+    if (!data.redes.length && !data.vpn.length) { notice("No se detectaron redes en este equipo; escríbelas a mano."); return; }
+    fill(data.redes, data.vpn);
   } catch (error) { notice("No se pudieron detectar las redes: " + error.message); }
 }
-$("detect-networks").addEventListener("click", () => detectNetworks(redes => {
-  // Añade las que falten a los rangos autorizados, sin pisar lo escrito.
-  const actuales = $("audit-include").value.split("\n").map(s => s.trim()).filter(Boolean);
-  $("audit-include").value = [...new Set([...actuales, ...redes])].join("\n");
+// Cómo llega cada línea de «Detectadas por VPN» y por qué no se añadió, si no se añadió. Todo es texto
+// (el portal ya recorta los campos; `cortar` quita además los caracteres de control).
+const vpnOrigen = (e) => e.tipo === "ruta" ? "ruta por " + cortar(e.nombre)
+  : e.tipo === "subred" ? "subred de Tailscale, vía " + cortar(e.nombre) : "Tailscale" + (e.so ? " · " + cortar(e.so) : "");
+const vpnEstado = (e) => e.propuesta ? "añadida"
+  : [e.ajena && "de " + (cortar(e.dueno) || "otro usuario"), !e.en_linea && "sin conexión", "no añadida"].filter(Boolean).join(" · ");
+const vpnMotivo = (e) => (e.tipo === "ruta" ? "VPN: " : "Tailscale: ") + cortar(e.nombre);
+const valorDeLinea = (linea) => linea.split("#")[0].trim();
+$("detect-networks").addEventListener("click", () => detectNetworks((redes, vpn) => {
+  // Añade lo propio que falte a los rangos autorizados, sin pisar lo escrito; lo de VPN, con su origen tras «#».
+  const lineas = $("audit-include").value.split("\n").map(s => s.trim()).filter(Boolean);
+  const valores = new Set(lineas.map(valorDeLinea));
+  const deVpn = scopeLines(vpn.filter(e => e.propuesta).map(e => ({cidr: e.red, motivo: vpnMotivo(e)}))).split("\n");
+  for (const linea of [...redes, ...deVpn].filter(Boolean)) {
+    if (!valores.has(valorDeLinea(linea))) { valores.add(valorDeLinea(linea)); lineas.push(linea); }
+  }
+  $("audit-include").value = lineas.join("\n");
+  $("detect-vpn-list").replaceChildren(...vpn.map(e => nodo("li", {},
+    nodo("code", {text: e.red}), e.tipo === "maquina" ? " " + cortar(e.nombre) : null,
+    nodo("small", {text: vpnOrigen(e) + " · " + vpnEstado(e)}))));
+  $("detect-vpn").hidden = !vpn.length;
 }));
-$("detect-networks-scope").addEventListener("click", () => detectNetworks(redes =>
-  notice("Redes de este equipo: " + redes.join(", ") + ". Añádelas al alcance de la ficha para descubrir en ellas.")));
+$("detect-networks-scope").addEventListener("click", () => detectNetworks((redes, vpn) => {
+  const propuestas = vpn.filter(e => e.propuesta);
+  const partes = [];
+  if (redes.length) partes.push("Redes de este equipo: " + redes.join(", ") + ".");
+  if (propuestas.length) partes.push("Por VPN: " + propuestas.map(e => e.red + " (" + vpnMotivo(e) + ")").join(", ") + ".");
+  if (vpn.length > propuestas.length) partes.push(`Por VPN, ${vpn.length - propuestas.length} más de otros usuarios o sin conexión, que no se proponen.`);
+  notice(partes.join(" ") + " Añade las que toquen al alcance de la ficha para descubrir en ellas.");
+}));
 $("export-hosts").addEventListener("click", () => exportHosts(false));
 $("export-web").addEventListener("click", () => exportHosts(true));
 $("cancel-job").addEventListener("click", () => action("cancel"));
