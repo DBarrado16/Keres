@@ -87,6 +87,7 @@ function renderAudits() {
   $("audit-select").disabled = !audits.length;
   $("edit-audit").hidden = !auditById(currentAudit);
   $("scan-audit").hidden = !auditById(currentAudit);
+  $("ldap-query-audit").hidden = !auditById(currentAudit);
   $("paquete-ia").hidden = !auditById(currentAudit);
   if (currentAudit) $("paquete-ia").href = `/api/audits/${currentAudit}/paquete-ia`;
 }
@@ -129,6 +130,34 @@ async function refreshScans(version = viewVersion) {
     scanInfo = info;
   } catch { return; }
   renderScans();
+}
+// -- consultas LDAP (logs para bofhound) --
+const noLdap = () => ({consultas: [], controladores: [], aviso_certificado: ""});
+let ldapInfo = noLdap();
+const ldapLabels = {en_cola: "En cola", en_curso: "Consultando", deteniendo: "Deteniendo", completa: "Completa", parcial: "Parcial", error: "Error", cancelada: "Cancelada", interrumpida: "Interrumpida"};
+function ldapRow(run) {
+  const meta = [run.origen === "importado" ? "Importada" : escapeHtml(run.dc || ""), run.usuario ? escapeHtml(run.usuario) : "",
+    run.total != null ? `${run.total} objetos` : ""].filter(Boolean).join(" · ");
+  return `<li class="scan-row"><div>
+    <div class="scan-head"><strong>${escapeHtml(run.nombre || "Consulta LDAP")}</strong><span class="badge ${badgeClass(run.estado)}">${ldapLabels[run.estado] || run.estado}</span><span>${escapeHtml(dateText(run.creada))}</span></div>
+    ${meta ? `<p>${meta}</p>` : ""}
+    ${run.error ? `<p class="scan-error">${escapeHtml(run.error)}</p>` : ""}
+  </div><div class="scan-actions"><a class="link-button" href="/api/ldap/${run.id}/log" download>Descargar log</a></div></li>`;
+}
+function renderLdap() {
+  $("ldap-panel").hidden = !ldapInfo.consultas.length;
+  const html = ldapInfo.consultas.map(ldapRow).join("");
+  if ($("ldap-list").innerHTML !== html) $("ldap-list").innerHTML = html;
+}
+async function refreshLdap(version = viewVersion) {
+  const audit = currentAudit;
+  if (!audit) { ldapInfo = noLdap(); renderLdap(); return; }
+  try {
+    const info = await request("/api/audits/" + audit + "/ldap");
+    if (audit !== currentAudit || version !== viewVersion) return;
+    ldapInfo = info;
+  } catch { return; }
+  renderLdap();
 }
 const scanChecked = (name) => [...document.querySelectorAll(`#scan-form input[name="${name}"]:checked`)].map(input => input.value);
 async function updateScanSummary() {
@@ -173,6 +202,7 @@ function openScan() {
 }
 function clearSelection() {
   scanInfo = noScans(); renderScans();
+  ldapInfo = noLdap(); renderLdap();
   ++viewVersion;
   currentId = ""; current = null; inventory = null;
   history.replaceState(null, "", location.pathname);
@@ -729,6 +759,7 @@ async function poll() {
     firstPoll = false;
     renderAudits();
     await refreshScans(version);
+    await refreshLdap(version);
     const jobs = allJobs.filter(job => job.auditoria === currentAudit);
     updateJobs(jobs);
     if (currentId && !jobs.some(job => job.id === currentId)) {
@@ -1068,6 +1099,156 @@ $("scan-list").addEventListener("click", async event => {
   try { await request("/api/escaneos/" + stop.dataset.stop + "/detener", {}); }
   catch (error) { notice(error.message); }
   await refreshScans();
+});
+$("ldap-open-import").addEventListener("click", () => {
+  $("ldap-query-dialog").close();
+  $("ldap-import-error").hidden = true;
+  $("ldap-import-form").reset();
+  $("ldap-import-dialog").showModal();
+});
+document.querySelector(".close-ldap-import").addEventListener("click", () => $("ldap-import-dialog").close());
+$("ldap-import-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const launch = $("launch-ldap-import"), file = $("ldap-import-file").files[0];
+  $("ldap-import-error").hidden = true;
+  if (!file) return;
+  launch.disabled = true;
+  try {
+    const contenido = await file.text();
+    await request(`/api/audits/${currentAudit}/ldap-importar`, {nombre: file.name, contenido});
+    $("ldap-import-dialog").close();
+    $("ldap-import-form").reset();
+    await refreshLdap();
+  } catch (error) {
+    $("ldap-import-error").textContent = error.message;
+    $("ldap-import-error").hidden = false;
+  } finally { launch.disabled = false; }
+});
+
+// -- Consulta LDAP (interactiva: resultados en pantalla + log guardado en la ficha) --
+let ldapLibrary = null;
+
+function ldapAttrTokens(raw) { return (raw || "").split(/[\s,]+/).filter(Boolean); }
+
+// true si los atributos son una lista concreta (no vacía, sin «*») que NO incluye objectClass: se ha quitado a mano.
+function ldapAttrsOmitObjectClass(raw) {
+  const toks = ldapAttrTokens(raw);
+  if (!toks.length || toks.some(t => t === "*")) return false;   // vacío o «*» ya devuelven objectClass
+  return !toks.some(t => t.toLowerCase() === "objectclass");
+}
+
+// objectClass añadido si la lista es concreta y no lo tenía; vacío o «*» se dejan igual. El log es para
+// bofhound y sin objectClass los objetos salen como «Unknown Objects».
+function ldapAttrsWithObjectClass(raw) {
+  if (!ldapAttrsOmitObjectClass(raw)) return raw;
+  const limpio = (raw || "").trim();
+  return limpio ? limpio + ", objectClass" : "objectClass";
+}
+
+async function loadLdapLibrary() {
+  if (ldapLibrary) return ldapLibrary;
+  const data = await request("/api/ldap-biblioteca");
+  ldapLibrary = data.biblioteca || [];
+  const groups = {};
+  ldapLibrary.forEach((e, i) => { (groups[e.seccion] = groups[e.seccion] || []).push([i, e.titulo]); });
+  let html = '<option value="">— Elige una consulta para empezar —</option>';
+  for (const [sec, items] of Object.entries(groups)) {
+    html += `<optgroup label="${escapeHtml(sec)}">` +
+      items.map(([i, t]) => `<option value="${i}">${escapeHtml(t)}</option>`).join("") + "</optgroup>";
+  }
+  $("ldap-query-lib").innerHTML = html;
+  return ldapLibrary;
+}
+
+const LDAP_AVISO_TLS = "No se verifica el certificado del DC: con un LDAPS sin verificar, quien esté en medio " +
+  "podría leer la contraseña del bind. Úsalo solo en redes de confianza.";
+const LDAP_AVISO_PLANO = "Sin TLS, el usuario y la contraseña viajan sin cifrar. Una VPN solo los protege dentro " +
+  "del túnel, no desde su salida hasta el DC.";
+function ldapTlsNotice() {
+  $("ldap-query-notice").textContent = $("ldap-query-tls").checked ? LDAP_AVISO_TLS : LDAP_AVISO_PLANO;
+}
+
+function openLdapQuery() {
+  if (!currentAudit) return;
+  $("ldap-dc-list").innerHTML = (ldapInfo.controladores || []).map(ip => `<option value="${escapeHtml(ip)}">`).join("");
+  $("ldap-query-dc").value = ldapInfo.controladores?.[0] || "";
+  $("ldap-query-user").value = ""; $("ldap-query-pass").value = "";
+  $("ldap-query-filter").value = "(objectClass=*)"; $("ldap-query-attrs").value = ""; $("ldap-query-base").value = "";
+  $("ldap-query-scope").value = "2"; $("ldap-query-lib").value = "";
+  $("ldap-query-port").value = "636"; $("ldap-query-tls").checked = true; ldapTlsNotice();
+  $("ldap-query-note").hidden = true; $("ldap-query-error").hidden = true;
+  $("ldap-query-results").hidden = true;
+  $("ldap-query-sent").textContent = ""; $("ldap-query-sent").className = "badge";
+  loadLdapLibrary().catch(() => {});   // si falla, los campos siguen editables a mano
+  $("ldap-query-dialog").showModal();
+}
+
+$("ldap-query-lib").addEventListener("change", event => {
+  const e = ldapLibrary && ldapLibrary[event.target.value];
+  if (!e) return;
+  $("ldap-query-filter").value = e.filtro;
+  // Las plantillas CRTO llegan verbatim; muchas no listan objectClass. Se añade para que bofhound lo reciba.
+  $("ldap-query-attrs").value = ldapAttrsWithObjectClass((e.atributos || []).join(", "));
+  $("ldap-query-scope").value = String(e.scope == null ? 2 : e.scope);
+  $("ldap-query-base").value = e.base || "";
+  const note = $("ldap-query-note");
+  if (e.nota) { note.textContent = e.nota; note.hidden = false; } else { note.hidden = true; }
+});
+
+function renderLdapEntries(res) {
+  $("ldap-query-summary").textContent =
+    `${res.objetos} objeto(s)${res.truncado ? ` · mostrando ${res.filas.length}` : ""} · base ${res.base}` +
+    (res.dns_host ? ` · ${res.dns_host}` : "");
+  const warn = $("ldap-query-warnings"), avisos = res.avisos || [];
+  if (avisos.length) { warn.textContent = avisos.join(" · "); warn.hidden = false; } else { warn.hidden = true; }
+  $("ldap-query-entries").innerHTML = res.filas.map(f => {
+    const attrs = f.atributos.map(([n, v]) =>
+      `<div class="ldap-attr"><span class="ldap-attr-name">${escapeHtml(n)}</span><span class="ldap-attr-val">${escapeHtml(v)}</span></div>`).join("");
+    return `<div class="ldap-entry"><div class="ldap-dn">${escapeHtml(f.dn)}</div>${attrs}</div>`;
+  }).join("") || '<p class="field-hint">Sin resultados para este filtro.</p>';
+  const sent = $("ldap-query-sent");
+  if (res.ldap_id) { sent.textContent = "Log guardado"; sent.className = "badge complete"; }
+  else if (res.objetos > 0) { sent.textContent = "Log no guardado"; sent.className = "badge error"; }
+  else { sent.textContent = ""; sent.className = "badge"; }
+  $("ldap-query-log").hidden = !res.ldap_id;
+  if (res.ldap_id) $("ldap-query-log").href = `/api/ldap/${res.ldap_id}/log`;
+  $("ldap-query-results").hidden = false;
+}
+
+$("ldap-query-tls").addEventListener("change", () => {
+  // Con los puertos estándar, el puerto sigue a la casilla; uno a medida se respeta.
+  const port = $("ldap-query-port"), tls = $("ldap-query-tls").checked;
+  if (tls && port.value === "389") port.value = "636";
+  else if (!tls && port.value === "636") port.value = "389";
+  ldapTlsNotice();
+});
+$("ldap-query-audit").addEventListener("click", openLdapQuery);
+document.querySelector(".close-ldap-query").addEventListener("click", () => $("ldap-query-dialog").close());
+$("ldap-query-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const atributos = $("ldap-query-attrs").value.trim();
+  let omitirObjectClass = false;
+  if (ldapAttrsOmitObjectClass(atributos)) {
+    if (!window.confirm("Has quitado objectClass de los atributos. Sin objectClass, bofhound no puede clasificar " +
+        "los objetos y en BloodHound salen como «Unknown Objects», sin datos útiles. " +
+        "¿Ejecutar la consulta igualmente?")) return;   // se queda en el formulario para que vuelva a ponerlo
+    omitirObjectClass = true;
+  }
+  const launch = $("launch-ldap-query");
+  launch.disabled = true; $("ldap-query-error").hidden = true;
+  try {
+    const res = await request(`/api/audits/${currentAudit}/ldap-consulta`, {
+      dc: $("ldap-query-dc").value.trim(), usuario: $("ldap-query-user").value.trim(),
+      contrasena: $("ldap-query-pass").value, filtro: $("ldap-query-filter").value.trim(),
+      atributos, scope: Number($("ldap-query-scope").value),
+      puerto: Number($("ldap-query-port").value), tls: $("ldap-query-tls").checked,
+      base: $("ldap-query-base").value.trim(), omitir_objectclass: omitirObjectClass});
+    $("ldap-query-pass").value = "";   // la contraseña no se queda en el formulario
+    renderLdapEntries(res);
+    if (res.ldap_id) await refreshLdap();   // la consulta aparece en «Consultas LDAP de esta ficha»
+  } catch (error) {
+    $("ldap-query-error").textContent = error.message; $("ldap-query-error").hidden = false;
+  } finally { launch.disabled = false; }
 });
 async function boot() {
   try {

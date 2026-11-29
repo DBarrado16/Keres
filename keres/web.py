@@ -32,8 +32,8 @@ import zipfile
 
 from . import __version__
 from . import (auditoria, catalogo, cli, credenciales, cve, db, descubrimiento, escaneo, exploits, favicones,
-               fingerprint, gowitness, inventory, modelo, parser, prioridad, probador, redes, report, targets,
-               vulnerabilidades)
+               fingerprint, gowitness, inventory, ldap, ldap_biblioteca, modelo, parser, prioridad, probador, redes,
+               report, targets, vulnerabilidades)
 
 VERSION_AVISO = ("Con la API de Claude, el HTML y las cabeceras de cada captura salen de tu equipo "
                  "hacia la nube de Anthropic. La clave va en la variable de entorno ANTHROPIC_API_KEY.")
@@ -75,6 +75,8 @@ def ollama_de(ia_url: str) -> str | None:
         return ia_url[:-len("/v1")]
     return None
 
+AVISO_CERT_LDAP = ("Keres NO verifica el certificado del DC (los DC de laboratorio rara vez tienen uno de "
+                   "confianza): con un LDAPS sin verificar, quien esté en medio podría leer la contraseña del bind.")
 STATIC = Path(__file__).parent / "static"
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -144,6 +146,28 @@ def text_field(value, label, maximum):
     if not isinstance(value, str) or len(value) > maximum:
         raise ValueError(f"{label}: texto inválido o demasiado largo")
     return value
+
+
+_ATTR_VALIDO = re.compile(r"^[A-Za-z0-9.;*-]{1,128}$")   # nombre de atributo LDAP (o «*»); sin espacios ni control
+
+
+def _atributos_consulta(raw) -> list[str]:
+    """Normaliza los atributos de una consulta interactiva: lista o cadena separada por comas/espacios. Vacío = []
+    (`ldap.buscar` pedirá «*»). ValueError si algún atributo tiene caracteres raros o hay demasiados."""
+    if raw in (None, ""):
+        return []
+    if isinstance(raw, str):
+        nombres = [t for t in re.split(r"[\s,]+", raw.strip()) if t]
+    elif isinstance(raw, list):
+        nombres = [t.strip() for t in raw if isinstance(t, str) and t.strip()]
+    else:
+        raise ValueError("Atributos: indica una lista o una cadena separada por comas.")
+    if len(nombres) > 100:
+        raise ValueError("Atributos: demasiados (máximo 100).")
+    for n in nombres:
+        if not _ATTR_VALIDO.match(n):
+            raise ValueError(f"Atributo inválido: {n!r}")
+    return nombres
 
 
 def options_from(raw):
@@ -1973,6 +1997,141 @@ class PortalStore:
             else:
                 auditoria.set_state(con, disc_id, state, error)
 
+    # -- consultas LDAP (logs para bofhound) -----------------------------------------------------------
+
+    def _ldap_detail(self, ldap_id):
+        with closing(self.database()) as con:
+            estado = auditoria.ldap_status(con, ldap_id)
+            audit_id = auditoria.audit_of(con, ldap_id)
+        if estado is None:
+            raise FileNotFoundError("Consulta LDAP no encontrada")
+        return {"id": ldap_id, "auditoria": audit_id, "estado": estado["estado"], "error": estado["error"]}
+
+    def ldap_consultas(self, audit_id):
+        """Las consultas LDAP de la ficha, los DC que se proponen (IP en alcance con 636/tcp) y el aviso del certificado."""
+        with self.lock, closing(self.database()) as con:
+            if not auditoria.audit_exists(con, audit_id):
+                raise ValueError("Elige una ficha de cliente existente")
+            filas = auditoria.ldap_runs(con, audit_id)
+            dcs = auditoria.ips_con_puerto(con, audit_id, ldap.PUERTO)
+        return {"consultas": filas, "controladores": dcs, "aviso_certificado": AVISO_CERT_LDAP}
+
+    def importar_ldap(self, audit_id, payload):
+        """Sube a la ficha un log de ldapsearch hecho fuera (sin conectar con nadie)."""
+        if not isinstance(payload, dict):
+            raise ValueError("Carga inválida")
+        nombre = text_field(payload.get("nombre", ""), "Nombre del fichero", 120).strip() or "ldap.log"
+        contenido = payload.get("contenido", "")
+        if not isinstance(contenido, str) or not contenido.strip():
+            raise ValueError("El log va vacío.")
+        datos = contenido.encode("utf-8")
+        ldap.validar_log(datos)   # ValueError -> 400
+        with self.lock, closing(self.database()) as con:
+            if not auditoria.audit_exists(con, audit_id):
+                raise ValueError("Elige una ficha de cliente existente")
+            ldap_id = auditoria.import_ldap_log(con, audit_id, nombre, datos, self.root)
+        return self._ldap_detail(ldap_id)
+
+    def ldap_biblioteca(self):
+        """La biblioteca de consultas CRTO para rellenar la consulta interactiva (plantillas editables)."""
+        return {"biblioteca": ldap_biblioteca.biblioteca()}
+
+    def buscar_ldap(self, audit_id, payload):
+        """Consulta LDAP interactiva a medida: la ejecuta YA (no es un trabajo en cola) y devuelve las filas para
+        mostrarlas en pantalla. Si hubo objetos, guarda el log en formato ldapsearch para descargarlo desde la ficha.
+
+        La contraseña vive solo en una variable local durante la llamada: nunca se guarda, registra ni devuelve.
+        El alcance se comprueba al pedir y se recomprueba en vivo justo antes de abrir el socket.
+        """
+        if not isinstance(payload, dict):
+            raise ValueError("Carga inválida")
+        dc = text_field(payload.get("dc", ""), "Controlador de dominio", 100).strip()
+        try:
+            ipaddress.ip_address(dc)
+        except ValueError:
+            raise Conflict("El controlador de dominio tiene que ser una IP (no un nombre): se conecta a la IP que "
+                           "está en alcance, sin volver a resolver.") from None
+        usuario = text_field(payload.get("usuario", ""), "Usuario", 256).strip()
+        if not usuario:
+            raise ValueError("Falta el usuario para la consulta LDAP.")
+        contrasena = payload.get("contrasena", "")
+        if not isinstance(contrasena, str) or not contrasena:
+            raise ValueError("Falta la contraseña para la consulta LDAP.")
+        filtro = text_field(payload.get("filtro", ""), "Filtro", 4096).strip()
+        if not filtro:
+            raise ValueError("Falta el filtro LDAP (por ejemplo, (objectClass=*)).")
+        atributos = _atributos_consulta(payload.get("atributos"))
+        # objectClass se garantiza en los atributos (sin él bofhound deja todo como «Unknown Objects» en Cerberus).
+        # Solo se omite si el operador lo quitó a mano y confirmó el aviso del navegador (omitir_objectclass).
+        omitir_objectclass = bool(payload.get("omitir_objectclass"))
+        scope = payload.get("scope", 2)
+        if scope not in (0, 1, 2):
+            raise ValueError("El ámbito tiene que ser base (0), un nivel (1) o subárbol (2).")
+        base = text_field(payload.get("base", ""), "Base de búsqueda", 500).strip()
+        puerto = payload.get("puerto", ldap.PUERTO)
+        if type(puerto) is not int or not 1 <= puerto <= 65535:   # type(): True también es int
+            raise ValueError("El puerto LDAP tiene que ser un número entre 1 y 65535.")
+        tls = payload.get("tls", True)
+        if not isinstance(tls, bool):
+            raise ValueError("Indica si la consulta LDAP va cifrada con TLS (sí o no).")
+
+        with self.lock:
+            if self.closing:
+                raise Conflict("El portal se está cerrando")
+            with closing(self.database()) as con:
+                if not auditoria.audit_exists(con, audit_id):
+                    raise ValueError("Elige una ficha de cliente existente")
+                alcance = auditoria.scope(con, audit_id)
+            if not alcance.include:
+                raise Conflict("Define el alcance de la ficha antes de consultar LDAP.")
+            if alcance.status(dc) != alcance.IN:
+                raise Conflict(f"El controlador de dominio {dc} no está en el alcance de la ficha.")
+
+        vivo = _AlcanceVivo(self, audit_id)
+
+        def comprobar(ip):
+            if vivo.status(ip) != targets.Scope.IN:
+                raise ldap.FueraDeAlcance(f"{ip} dejó de estar en alcance: no se conectó.")
+
+        avisos = []
+        salida = io.StringIO()
+        # La llamada de red va FUERA del cerrojo del portal: no congela el resto mientras dura la consulta.
+        try:
+            res = ldap.buscar(dc, usuario, contrasena, filtro=filtro, atributos=atributos, scope=scope,
+                              base=(base or None), comprobar=comprobar, tls=tls, puerto=puerto,
+                              salida=salida, aviso=avisos.append, incluir_objectclass=not omitir_objectclass)
+        except ldap.FueraDeAlcance as exc:
+            raise Conflict(str(exc)) from None
+        except ldap.LdapError as exc:
+            raise Conflict(str(exc)) from None
+        finally:
+            contrasena = None   # fuera de memoria pase lo que pase
+
+        # Si hubo objetos, el log se guarda como una ejecución `ldap` (igual que un log importado); sin objetos no
+        # hay log válido que guardar. Si no se puede guardar, la consulta se devuelve igual.
+        log = salida.getvalue()
+        ldap_id = None
+        if res["objetos"] > 0:
+            try:
+                ldap.validar_log(log.encode("utf-8"))
+                with self.lock, closing(self.database()) as con:
+                    ldap_id = auditoria.import_ldap_log(con, audit_id, "ldap-consulta.log", log.encode("utf-8"), self.root)
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                print(f"Error del portal: no se pudo guardar la consulta LDAP a medida: {type(exc).__name__}",
+                      file=sys.stderr)
+        return {"dns_host": res["dns_host"], "base": res["base"], "scope": res["scope"], "filtro": res["filtro"],
+                "objetos": res["objetos"], "referencias": res["referencias"], "truncado": res["truncado"],
+                "sin_criticidad": res["sin_criticidad"], "avisos": avisos[:20], "filas": res["filas"],
+                "ldap_id": ldap_id}
+
+    def ldap_descarga(self, ldap_id):
+        """(bytes, nombre) del log guardado de una consulta LDAP."""
+        with closing(self.database()) as con:
+            ruta = auditoria.ldap_log(con, ldap_id, self.root)
+        if ruta is None or not ruta.is_file():
+            raise FileNotFoundError("Log de la consulta LDAP no encontrado")
+        return ruta.read_bytes(), f"ldap-{ldap_id[:8]}.log"
+
     def cancel(self, job_id):
         with self.lock:
             meta = self._meta(job_id)
@@ -2403,6 +2562,14 @@ class PortalHandler(BaseHTTPRequestHandler):
                         and parts[3] == "detener"):
                     self.json(store.stop_scan(parts[2]))
                     return
+                if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                        and parts[3] == "ldap-importar"):
+                    self.json(store.importar_ldap(parts[2], payload), 201)
+                    return
+                if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                        and parts[3] == "ldap-consulta"):
+                    self.json(store.buscar_ldap(parts[2], payload))
+                    return
                 if len(parts) == 4 and parts[:2] == ["api", "jobs"]:
                     if parts[3] == "start":
                         self.json(store.start(parts[2]), 202)
@@ -2448,6 +2615,18 @@ class PortalHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/jobs":
                 self.json(store.list())
+                return
+            if path == "/api/ldap-biblioteca":
+                self.json(store.ldap_biblioteca())
+                return
+            if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                    and parts[3] == "ldap"):
+                self.json(store.ldap_consultas(parts[2]))
+                return
+            if (len(parts) == 4 and parts[:2] == ["api", "ldap"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                    and parts[3] == "log"):
+                datos, nombre = store.ldap_descarga(parts[2])
+                self.send_bytes(200, datos, "text/plain; charset=utf-8", nombre)
                 return
             if path == "/api/audits":
                 self.json(store.audits())

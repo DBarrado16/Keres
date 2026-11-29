@@ -122,6 +122,28 @@ def build_parser() -> argparse.ArgumentParser:
 
     setup = subcommands.add_parser("instalar", help=f"Descargar y verificar gowitness {gowitness.VERSION} en bin/")
     setup.add_argument("--forzar", action="store_true", help="Descargar aunque ya exista en bin/")
+
+    ldap_cmd = subcommands.add_parser("ldap", help="Consultar un controlador de dominio por LDAPS para bofhound")
+    ldap_cmd.add_argument("--dc", help="IP del controlador de dominio (en alcance); no un nombre")
+    ldap_cmd.add_argument("-u", "--usuario", help="Usuario del bind (usuario@dominio, DOMINIO\\usuario o un DN)")
+    ldap_cmd.add_argument("-r", "--rangos", help="Fichero con el alcance (un CIDR por línea); el DC tiene que estar dentro")
+    ldap_cmd.add_argument("--excluir", help="Fichero con IP o CIDR que nunca se contactan")
+    ldap_cmd.add_argument("--base", help="Base de búsqueda del dominio (por defecto, la del rootDSE del DC)")
+    ldap_cmd.add_argument("--filtro", help="Filtro a medida: una sola búsqueda (p. ej. '(servicePrincipalName=*)'). "
+                          "Por defecto, el volcado de tres búsquedas para bofhound.")
+    ldap_cmd.add_argument("--atributos", help="Atributos separados por comas (con --filtro); vacío = todos")
+    ldap_cmd.add_argument("--scope", choices=("base", "un-nivel", "subarbol"), default="subarbol",
+                          help="Ámbito de la búsqueda a medida (con --filtro); por defecto, subárbol")
+    ldap_cmd.add_argument("--sin-objectclass", action="store_true",
+                          help="No añade objectClass a --atributos. Por defecto se añade: bofhound lo necesita para "
+                               "clasificar los objetos (sin él, salen como «Unknown Objects»)")
+    ldap_cmd.add_argument("--biblioteca", action="store_true",
+                          help="Lista las consultas de la biblioteca CRTO y sale (no conecta con nadie)")
+    ldap_cmd.add_argument("--puerto", type=port_number, default=636, help="Puerto del DC (636)")
+    ldap_cmd.add_argument("--sin-tls", action="store_true",
+                          help="LDAP sin cifrar (p. ej. --puerto 389): usuario y contraseña viajan en claro")
+    ldap_cmd.add_argument("--timeout", type=positive, default=30, help="Tiempo máximo por operación, segundos (30)")
+    ldap_cmd.add_argument("-o", "--salida", help="Fichero del log (por defecto salida/ldap-FECHA-HORA.log)")
     return command
 
 
@@ -401,6 +423,97 @@ def capture(args) -> int:
 only_this_machine = targets.is_local_host  # dirección de escucha del visor
 
 
+def ldap_query(args) -> int:
+    """Consulta un DC por LDAPS con bind simple y escribe el log para bofhound. El alcance se comprueba justo antes de conectar y se recomprueba en cada búsqueda."""
+    import getpass
+    from . import ldap, ldap_biblioteca
+
+    if args.biblioteca:
+        for e in ldap_biblioteca.biblioteca():
+            attrs = ", ".join(e["atributos"]) or "*"
+            print(f"[{e['seccion']}] {e['titulo']}")
+            print(f"    filtro: {e['filtro']}")
+            print(f"    atributos: {attrs}" + (f"  base: {e['base']}" if e["base"] else ""))
+            if e["nota"]:
+                print(f"    nota: {e['nota']}")
+        return 0
+
+    if not args.dc or not args.usuario or not args.rangos:
+        print("Error: hacen falta --dc, --usuario y --rangos (o usa --biblioteca para ver las plantillas).",
+              file=sys.stderr)
+        return 2
+    try:
+        ipaddress.ip_address(args.dc)
+    except ValueError:
+        print("Error: --dc tiene que ser una IP (no un nombre): se conecta a la IP que está en alcance.", file=sys.stderr)
+        return 2
+    ranges = targets.read_networks_file(args.rangos)
+    excluded = targets.read_networks_file(args.excluir) if args.excluir else []
+    scope = targets.Scope(ranges, excluded)
+    if scope.status(args.dc) != scope.IN:
+        print(f"Error: {args.dc} no está en el alcance de {args.rangos}: no se conecta.", file=sys.stderr)
+        return 1
+
+    if sys.stdin.isatty():
+        contrasena = getpass.getpass(f"Contraseña de {args.usuario}: ")
+    else:
+        contrasena = sys.stdin.readline().rstrip("\n")   # ejecuciones con la contraseña por la entrada estándar
+    if not contrasena:
+        print("Error: la contraseña no puede estar vacía (un bind simple sin contraseña sería anónimo).", file=sys.stderr)
+        return 1
+
+    destino = Path(args.salida) if args.salida else Path("salida") / f"ldap-{datetime.now():%Y%m%d-%H%M%S}.log"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+
+    def comprobar(ip):
+        if scope.status(ip) != scope.IN:
+            raise ldap.FueraDeAlcance(f"{ip} dejó de estar en alcance: no se conectó.")
+
+    tls = not args.sin_tls
+    print(f"Consultando {'ldaps' if tls else 'ldap'}://{args.dc}:{args.puerto} como {args.usuario}…", file=sys.stderr)
+    if tls:
+        print("Aviso: no se verifica el certificado del DC; con un LDAPS sin verificar, quien esté en medio podría "
+              "leer la contraseña del bind.", file=sys.stderr)
+    else:
+        print("Aviso: sin TLS, el usuario y la contraseña viajan sin cifrar; una VPN solo los protege dentro del "
+              "túnel.", file=sys.stderr)
+
+    if args.filtro:   # consulta a medida: una sola búsqueda, con las filas por la salida estándar
+        atributos = [a.strip() for a in (args.atributos or "").replace(",", " ").split() if a.strip()]
+        try:
+            with open(destino, "w", encoding="utf-8", newline="\n") as salida:
+                res = ldap.buscar(args.dc, args.usuario, contrasena, filtro=args.filtro, atributos=atributos,
+                                  scope=ldap.ALCANCES[args.scope.replace("-", "_")], puerto=args.puerto, base=args.base,
+                                  comprobar=comprobar, tls=tls, timeout=args.timeout,
+                                  incluir_objectclass=not args.sin_objectclass,
+                                  aviso=lambda t: print("Aviso: " + t, file=sys.stderr))
+        except ldap.LdapError as exc:
+            print(f"Error: {exc}  Log parcial en {destino}", file=sys.stderr)
+            return 1
+        for fila in res["filas"]:
+            print(fila["dn"])
+            for nombre, valor in fila["atributos"]:
+                print(f"  {nombre}: {valor}")
+        if res["truncado"]:
+            print(f"(se muestran {len(res['filas'])} de {res['objetos']} objetos)", file=sys.stderr)
+        print(f"{res['objetos']} objetos. Log: {destino}", file=sys.stderr)
+        return 0
+
+    try:
+        with open(destino, "w", encoding="utf-8", newline="\n") as salida:
+            res = ldap.consultar(args.dc, args.usuario, contrasena, salida, puerto=args.puerto, base=args.base,
+                                 comprobar=comprobar, tls=tls, timeout=args.timeout,
+                                 aviso=lambda t: print("Aviso: " + t, file=sys.stderr))
+    except ldap.LdapError as exc:
+        print(f"Error: {exc}  Log parcial en {destino}", file=sys.stderr)
+        return 1
+    for b in res["busquedas"]:
+        estado = b["error"] or (f"{b['objetos']} objetos" + (", sin criticidad" if b["sin_criticidad"] else ""))
+        print(f"  {b['nombre']}: {estado}", file=sys.stderr)
+    print(f"{res['total']} objetos en total. Log: {destino}", file=sys.stderr)
+    return 0
+
+
 def show(args) -> int:
     root = Path(args.salida).resolve()
     manifest = report.load_manifest(root)
@@ -457,6 +570,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "web":
             from .web import serve_portal
             return serve_portal(args)
+        if args.command == "ldap":
+            return ldap_query(args)
         if args.command == "instalar":
             return install(args)
         return capture(args) if args.command == "capturar" else show(args)

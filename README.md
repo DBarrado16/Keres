@@ -263,6 +263,27 @@ El botón **Escanear con Nmap** de la ficha (junto a la subida de archivos) lanz
 
 `--nmap RUTA` existe solo en `web`.
 
+## Consulta LDAP para BloodHound
+
+Keres consulta un controlador de dominio con **bind simple**, por defecto por **LDAPS (636)**, y guarda el resultado en el formato del ldapsearch BOF de TrustedSec, que **bofhound** convierte para BloodHound. Escrito con la librería estándar.
+
+En la ficha, **Consulta LDAP**: elige el DC (se proponen las IP en alcance con 636 abierto), el puerto, si va cifrado con TLS, el usuario (`usuario@dominio`, `DOMINIO\usuario` o un DN), la contraseña y el filtro, o una plantilla de la **biblioteca CRTO**; en «Opciones avanzadas», atributos, ámbito y base. El resultado se ve en pantalla y, si hay objetos, el log queda en «Consultas LDAP de esta ficha» para **descargarlo**. También puedes **importar un log** hecho fuera sin conectar con nadie. A los atributos se les mantiene `objectClass` (bofhound lo necesita).
+
+En consola, el volcado completo (dominio, configuración y esquema en un solo log):
+
+```bash
+python -m keres ldap --dc 10.30.0.10 -u "LAB\\ana" -r rangos.txt -o salida/dc01.log
+```
+
+Con `--filtro` (y opcionalmente `--atributos`, `--scope`, `--sin-objectclass`) hace una sola búsqueda y saca las filas por pantalla. `--biblioteca` lista las plantillas sin conectar; `--puerto` y `--sin-tls` eligen el puerto y quitan el cifrado. La contraseña se pide por teclado (o por la entrada estándar), nunca como opción.
+
+**Límites y avisos:**
+- **No se verifica el certificado del DC.** Sobre un LDAPS sin verificar, quien esté en medio podría leer la contraseña del bind: úsalo solo en redes de confianza.
+- **Sin TLS**, usuario y contraseña viajan **en claro**. Si el DC exige firma LDAP, rechaza el bind simple sin TLS.
+- **Alcance.** Solo consulta un DC en alcance, comprobado en vivo justo antes de conectar.
+- **Contraseña.** Solo en memoria mientras dura la consulta.
+- El log lleva datos del directorio del cliente: trátalo como tal.
+
 ## Uso desde consola
 
 Crear `rangos.txt` con un CIDR por línea:
