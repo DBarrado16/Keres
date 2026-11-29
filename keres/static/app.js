@@ -103,14 +103,17 @@ function scanRow(scan) {
     : "";
   const open = scan.importacion && knownJobs.some(job => job.id === scan.importacion)
     ? `<button class="link-button" type="button" data-open="${scan.importacion}">Ver resultados</button>` : "";
+  // El Nmap que importó (un .xml, o un .zip si hubo varios trozos o perfiles).
+  const xml = scan.importacion && /^[a-f0-9]{32}$/.test(scan.id)
+    ? `<a class="link-button" href="/api/escaneos/${scan.id}/xml" download>Descargar Nmap</a>` : "";
   const stop = scan.estado === "deteniendo" ? '<button class="secondary danger" type="button" disabled>Deteniendo…</button>'
     : active ? `<button class="secondary danger" type="button" data-stop="${scan.id}">${scan.estado === "en_cola" ? "Cancelar" : "Detener"}</button>` : "";
   return `<li class="scan-row"><div>
-    <div class="scan-head"><strong>${escapeHtml(scan.presets.map(p => presetNames[p] || p).join(" + "))}</strong><span class="badge ${badgeClass(scan.estado)}">${scanLabels[scan.estado] || scan.estado}</span><span>${escapeHtml(dateText(scan.creada))}</span></div>
-    <p>${escapeHtml(scanRanges(scan))}${scan.capturar ? " · con captura al terminar" : ""}</p>
+    <div class="scan-head"><strong>${escapeHtml(scan.nombre || "Escaneo Nmap")}</strong><span class="badge ${badgeClass(scan.estado)}">${scanLabels[scan.estado] || scan.estado}</span><span>${escapeHtml(dateText(scan.creada))}</span></div>
+    <p>${escapeHtml(scan.presets.map(p => presetNames[p] || p).join(" + "))} · ${escapeHtml(scanRanges(scan))}${scan.capturar ? " · con captura al terminar" : ""}</p>
     ${detail ? `<p class="scan-progress">${escapeHtml(detail)}</p>` : ""}
     ${!active && scan.error ? `<p class="scan-error">${escapeHtml(scan.error)}</p>` : ""}
-  </div><div class="scan-actions">${open}${stop}</div></li>`;
+  </div><div class="scan-actions">${open}${xml}${stop}</div></li>`;
 }
 function renderScans() {
   $("scans-panel").hidden = !scanInfo.escaneos.length;
@@ -156,6 +159,7 @@ function openScan() {
     || '<p class="hint">Esta ficha no tiene rangos IPv4. Añádelos con «Editar ficha».</p>';
   document.querySelectorAll('#scan-form input[name="scan-preset"]').forEach(input => { input.checked = input.value === "rapido"; });
   $("scan-capture").checked = false;
+  $("scan-name").value = "";
   $("scan-error").hidden = true;
   scanBlocked = !ranges.length ? "La ficha no tiene alcance IPv4 que escanear. Añade rangos con «Editar ficha»."
     : !scanInfo.nmap.ok ? scanInfo.nmap.error : "";
@@ -333,6 +337,11 @@ function render() {
   if (current.aviso) description += " " + current.aviso;
   $("run-title").textContent = title;
   $("run-description").textContent = description;
+  // Con qué motor de gowitness se captura (se elige en «Opciones de captura» al importar; por defecto, chromedp).
+  const motor = current.opciones?.driver, otroMotor = motor === "gorod" ? "chromedp" : "gorod";
+  $("run-engine").textContent = motor ? `Motor del navegador: ${motor}` + (current.opciones.reintentar
+    ? `. Lo que cargue sin imagen se reintenta con ${otroMotor}.` : ", sin reintento con el otro motor.") : "";
+  $("run-engine").hidden = !motor || !current.total;
   updateFilters();
   document.querySelectorAll("[data-tab]").forEach(button => button.setAttribute("aria-selected", String(button.dataset.tab === activeTab)));
   $("filters").hidden = activeTab === "logs" || activeTab === "priority" || activeTab === "vulns" || activeTab === "credentials" || activeTab === "discovery";
@@ -778,6 +787,9 @@ function openUpload() {
 function openAudit(audit, message = "") {
   editingAudit = audit;
   $("audit-title").textContent = audit ? "Editar ficha de cliente" : "Nueva ficha de cliente";
+  // Al crear no hay capturas que recalcular: el pie dice qué hará este alcance.
+  $("audit-footer").textContent = audit ? "Las capturas ya lanzadas no cambian; las preparadas se recalculan con el alcance nuevo."
+    : "Lo que importes o escanees en esta ficha usará este alcance; podrás cambiarlo con «Editar ficha».";
   $("audit-name").value = audit?.nombre || "";
   $("audit-include").value = audit ? scopeLines(audit.incluir) : "";
   $("audit-exclude").value = audit ? scopeLines(audit.excluir) : "";
@@ -1014,7 +1026,7 @@ $("scan-form").addEventListener("submit", async event => {
   launch.disabled = true;
   $("scan-error").hidden = true;
   try {
-    await request(`/api/audits/${currentAudit}/escanear`, {rangos: scanChecked("scan-range"), presets: scanChecked("scan-preset"), capturar: $("scan-capture").checked});
+    await request(`/api/audits/${currentAudit}/escanear`, {rangos: scanChecked("scan-range"), presets: scanChecked("scan-preset"), capturar: $("scan-capture").checked, nombre: $("scan-name").value});
     $("scan-dialog").close();
     await refreshScans();
   } catch (error) {

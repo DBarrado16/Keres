@@ -257,6 +257,9 @@ El botón **Escanear con Nmap** de la ficha (junto a la subida de archivos) lanz
 - **Detener** o cerrar el portal para Nmap. Lo ya terminado se importa como resultado `parcial`.
 - Los hosts sin ningún puerto abierto (con cualquier preset) no se importan, y un host con más de 1.000 puertos abiertos entra sin puertos y con la observación «responde en todos los puertos». Los XML completos quedan como evidencia, con `escaneo.json` y la salida de Nmap, en la carpeta del escaneo.
 - La casilla **Capturar las webs al terminar** encola la captura de la importación resultante.
+- **Nombre** (opcional, hasta 120 caracteres): lo lleva el escaneo y también su importación; sin él, «Escaneo Nmap · fecha».
+- **Descargar Nmap** (`GET /api/escaneos/<id>/xml`) devuelve las copias que guardó la importación: un `.xml`, o un `.zip` si hubo varios trozos o perfiles.
+- Al capturar, la barra de la ejecución dice con qué motor del navegador se captura y si se reintenta con el otro.
 
 `--nmap RUTA` existe solo en `web`.
 

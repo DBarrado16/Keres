@@ -41,7 +41,7 @@
     <p class="hint">Formatos admitidos: XML, grepable y texto.</p>
   </section>
   <section id="workspace" hidden>
-    <div class="runbar"><div><strong id="run-title">Preparada para capturar</strong><p id="run-description"></p></div><div class="actions">
+    <div class="runbar"><div><strong id="run-title">Preparada para capturar</strong><p id="run-description"></p><p id="run-engine" class="run-engine" hidden></p></div><div class="actions">
       <a id="csv-download" class="secondary" hidden>Índice CSV</a><a id="json-download" class="secondary" hidden>JSON</a>
       <button id="cancel-job" class="secondary danger" hidden>Detener tras esta subred</button>
       <button id="start-job" class="primary" hidden>Iniciar captura</button>
@@ -113,7 +113,7 @@
       </section>
     </div>
     <p id="audit-error" class="form-error" role="alert" hidden></p>
-    <div class="dialog-bottom"><p>Las capturas ya lanzadas no cambian; las preparadas se recalculan con el alcance nuevo.</p><button id="save-audit" class="primary" type="submit">Guardar ficha</button></div>
+    <div class="dialog-bottom"><p id="audit-footer">Las capturas ya lanzadas no cambian; las preparadas se recalculan con el alcance nuevo.</p><button id="save-audit" class="primary" type="submit">Guardar ficha</button></div>
   </form>
 </dialog>
 <dialog id="catalog-dialog" aria-labelledby="catalog-title">
@@ -151,6 +151,7 @@
 <dialog id="scan-dialog" aria-labelledby="scan-title">
   <form id="scan-form">
     <div class="dialog-heading"><div><h2 id="scan-title">Escanear con Nmap</h2><p>Lanza Nmap desde este equipo contra los rangos de la ficha. Solo se escanean las IP en alcance; las excluidas nunca. Lo escaneado se importa a la ficha.</p></div><button type="button" class="icon-button close-scan" aria-label="Cerrar escaneo">×</button></div>
+    <label class="field">Nombre del escaneo <small>Opcional</small><input id="scan-name" maxlength="120" placeholder="Ej. Servidores de la DMZ"></label>
     <div class="form-columns">
       <section><span class="field-label">Rangos IPv4 de la ficha</span>
         <div id="scan-ranges" class="scan-choices"></div>

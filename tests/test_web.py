@@ -2703,6 +2703,44 @@ class PortalEscaneoTests(unittest.TestCase):
         self.assertNotIn("importacion", tipos)
         self.assertIsNone(enlace)
 
+    def test_scan_con_nombre_lo_lleva_al_listado_y_a_su_importacion(self):
+        scan_id = self.run_scan(nombre="  Red de servidores  ")
+        estado = self.wait_scan(scan_id)
+        fila = next(s for s in self.store.scans(self.audit["id"])["escaneos"] if s["id"] == scan_id)
+        self.assertEqual(fila["nombre"], "Red de servidores")
+        self.assertEqual(self.store.detail(estado["importacion"])["nombre"], "Red de servidores")
+
+    def test_scan_sin_nombre_usa_el_de_siempre_y_rechaza_uno_invalido(self):
+        scan_id = self.run_scan(nombre="   ")
+        self.wait_scan(scan_id)
+        fila = next(s for s in self.store.scans(self.audit["id"])["escaneos"] if s["id"] == scan_id)
+        self.assertTrue(fila["nombre"].startswith("Escaneo Nmap · "))
+        for malo in (7, "x" * 121):
+            with self.subTest(nombre=malo), self.assertRaises(ValueError):
+                self.run_scan(nombre=malo)
+
+    def test_scan_se_descarga_el_xml_que_se_importo(self):
+        scan_id = self.run_scan(nombre="Red de servidores")
+        estado = self.wait_scan(scan_id)
+        datos, nombre, tipo = self.store.scan_xml(scan_id)
+        entradas = sorted((self.store.directory(estado["importacion"]) / "entradas").glob("nmap-*.txt"))
+        self.assertEqual(len(entradas), 1)
+        self.assertEqual((datos, nombre, tipo), (entradas[0].read_bytes(), "Red-de-servidores.xml", "application/xml"))
+        self.assertIn(b"<nmaprun", datos)
+
+    def test_scan_de_varios_trozos_se_descarga_en_zip(self):
+        scan_id = self.run_scan(rangos=["10.0.0.0/30"], presets=["rapido", "vpn"])
+        self.wait_scan(scan_id)
+        datos, nombre, tipo = self.store.scan_xml(scan_id)
+        self.assertTrue(nombre.endswith(".zip"))
+        self.assertEqual(tipo, "application/zip")
+        with zipfile.ZipFile(io.BytesIO(datos)) as paquete:
+            self.assertEqual(paquete.namelist(), ["nmap-00.xml", "nmap-01.xml"])
+
+    def test_scan_sin_importacion_no_tiene_xml(self):
+        with self.assertRaises(FileNotFoundError):
+            self.store.scan_xml("0" * 32)
+
     def test_scan_sin_incluir_no_lanza(self):
         vacia = self.store.create_audit({"nombre": "Vacía", "incluir": ""})
         with self.assertRaises(web.Conflict):

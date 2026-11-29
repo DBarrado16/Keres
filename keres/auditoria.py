@@ -635,8 +635,8 @@ def discovery_status(con, import_id: str) -> dict | None:
     return {"estado": row["estado"], "error": row["error"]} if row else None
 
 
-def start_scan(con, audit_id: str, options: dict, created: str | None = None) -> str:
-    """Crea en cola un escaneo Nmap ligado a la ficha (no a una importación).
+def start_scan(con, audit_id: str, options: dict, created: str | None = None, nombre: str = "") -> str:
+    """Crea en cola un escaneo Nmap ligado a la ficha (no a una importación); sin `nombre`, «Escaneo Nmap · fecha».
 
     El vínculo con la importación que produzca va en `opciones` (link_scan_import), no en
     `origen_id`: su FK borra en cascada y borrar el escaneo se llevaría la importación.
@@ -647,7 +647,7 @@ def start_scan(con, audit_id: str, options: dict, created: str | None = None) ->
     with con:
         con.execute("INSERT INTO ejecucion (id, auditoria_id, tipo, origen_id, nombre, estado, opciones, creada) "
                     "VALUES (?, ?, 'escaneo', NULL, ?, 'en_cola', ?, ?)",
-                    (scan_id, audit_id, f"Escaneo Nmap · {stamp}", json.dumps(options, ensure_ascii=False), stamp))
+                    (scan_id, audit_id, nombre or f"Escaneo Nmap · {stamp}", json.dumps(options, ensure_ascii=False), stamp))
     return scan_id
 
 
@@ -703,11 +703,11 @@ def scan_status(con, scan_id: str) -> dict | None:
 def scans(con, audit_id: str, limit: int = 50) -> list[dict]:
     """Los escaneos Nmap de la ficha, el último primero, con lo que la portada necesita de cada uno."""
     result = []
-    for row in con.execute("SELECT id, estado, error, opciones, creada, terminada FROM ejecucion "
+    for row in con.execute("SELECT id, nombre, estado, error, opciones, creada, terminada FROM ejecucion "
                            "WHERE auditoria_id = ? AND tipo = 'escaneo' ORDER BY creada DESC, rowid DESC LIMIT ?",
                            (audit_id, limit)):
         opciones = json.loads(row["opciones"])
-        result.append({"id": row["id"], "estado": row["estado"], "error": row["error"] or "",
+        result.append({"id": row["id"], "nombre": row["nombre"], "estado": row["estado"], "error": row["error"] or "",
                        "creada": row["creada"], "terminada": row["terminada"],
                        "presets": opciones.get("presets", []), "rangos": opciones.get("rangos", []),
                        "capturar": bool(opciones.get("capturar")), "importacion": opciones.get("importacion")})

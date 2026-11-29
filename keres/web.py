@@ -1597,6 +1597,7 @@ class PortalStore:
         rangos = payload.get("rangos", [])
         if not isinstance(rangos, list):
             raise ValueError("Rangos inválidos")
+        nombre = text_field(payload.get("nombre", ""), "Nombre del escaneo", 120).strip()
         with self.lock:
             if self.closing:
                 raise Conflict("El portal se está cerrando")
@@ -1616,7 +1617,7 @@ class PortalStore:
                 raise Conflict(str(exc)) from exc
             options = {"rangos": [str(red) for red in objetivos], "presets": presets, "capturar": capturar}
             with closing(self.database()) as con:
-                scan_id = auditoria.start_scan(con, audit_id, options)
+                scan_id = auditoria.start_scan(con, audit_id, options, nombre=nombre)
             self.pending.put(("escaneo", (scan_id, audit_id)))
         return self._scan_detail(scan_id)
 
@@ -1642,6 +1643,27 @@ class PortalStore:
         except ValueError as exc:
             nmap = {"ok": False, "error": str(exc)}
         return {"escaneos": filas, "nmap": nmap}
+
+    def scan_xml(self, scan_id):
+        """El Nmap XML que importó el escaneo, para descargarlo: (bytes, nombre de fichero, tipo).
+
+        Son las copias que guardó su importación (lo que de verdad entró en la ficha): un fichero suelto si es uno
+        solo, un .zip si hubo varios trozos o perfiles. Sin importación (o ya borrada), FileNotFoundError."""
+        with self.lock, closing(self.database()) as con:
+            fila = con.execute("SELECT nombre, opciones FROM ejecucion WHERE id = ? AND tipo = 'escaneo'",
+                               (scan_id,)).fetchone()
+        import_id = json.loads(fila["opciones"]).get("importacion") if fila else None
+        entradas = sorted((self.directory(import_id) / "entradas").glob("nmap-*.txt")) if import_id else []
+        if not entradas:
+            raise FileNotFoundError("Este escaneo no tiene un Nmap importado que descargar")
+        base = re.sub(r"[^A-Za-z0-9._-]+", "-", fila["nombre"] or "").strip("-.")[:80] or "escaneo"
+        if len(entradas) == 1:
+            return entradas[0].read_bytes(), base + ".xml", "application/xml"
+        paquete = io.BytesIO()
+        with zipfile.ZipFile(paquete, "w", zipfile.ZIP_DEFLATED) as zipf:
+            for ruta in entradas:
+                zipf.writestr(ruta.stem + ".xml", ruta.read_bytes())
+        return paquete.getvalue(), base + ".zip", "application/zip"
 
     def scan_summary(self, audit_id, rangos, presets):
         """Lo que se va a lanzar con esa elección (IP en alcance, trozos, tiempo, aviso); no se conecta con nada."""
@@ -1816,8 +1838,8 @@ class PortalStore:
         se escribe solo al final, para que un fallo deje el escaneo reimportable al reabrir.
         """
         with closing(self.database()) as con:
-            presets = json.loads(con.execute("SELECT opciones FROM ejecucion WHERE id = ?",
-                                             (scan_id,)).fetchone()["opciones"]).get("presets", [])
+            fila = con.execute("SELECT nombre, opciones FROM ejecucion WHERE id = ?", (scan_id,)).fetchone()
+        presets = json.loads(fila["opciones"]).get("presets", [])
         puertos = escaneo.puertos_sondeados(presets) if presets else None
         import_id = uuid.uuid4().hex
         import_dir = self.directory(import_id)
@@ -1833,7 +1855,7 @@ class PortalStore:
                                           puertos_sondeados=puertos)
             opciones = options_from({})
             stamp = now()
-            nombre = f"Escaneo Nmap · {stamp}"
+            nombre = fila["nombre"] or f"Escaneo Nmap · {stamp}"  # la importación lleva el nombre que se dio al escaneo
             with self.imports, closing(self.database()) as con:
                 auditoria.import_nmap(con, audit_id, import_id, nombre, hosts, paths, self.root, stamp,
                                       {"archivos": [path.name for path in paths], "captura": opciones})
@@ -2429,6 +2451,11 @@ class PortalHandler(BaseHTTPRequestHandler):
             if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
                     and parts[3] == "escaneos"):
                 self.json(store.scans(parts[2]))
+                return
+            if (len(parts) == 4 and parts[:2] == ["api", "escaneos"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                    and parts[3] == "xml"):
+                datos, nombre, tipo = store.scan_xml(parts[2])
+                self.send_bytes(200, datos, tipo, nombre)
                 return
             if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
                     and parts[3] == "paquete-ia"):
