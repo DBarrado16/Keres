@@ -383,16 +383,6 @@ function render() {
   $("stop-credentials").hidden = !testing;
   $("stop-credentials").disabled = mutating || prueba?.estado === "deteniendo";
   $("stop-credentials").textContent = prueba?.estado === "en_cola" ? "Cancelar prueba" : prueba?.estado === "deteniendo" ? "Parada solicitada…" : "Detener tras este servicio";
-  const disc = current.descubrimiento, discovering = activeStates.has(disc?.estado), discProgress = disc?.progreso;
-  $("discover-job").disabled = mutating || running || discovering;
-  $("discover-job").textContent = discovering ? (discProgress ? `Descubriendo ${discProgress.hechas} de ${discProgress.total}…` : "Descubriendo…")
-    : disc ? "Volver a descubrir" : "Descubrir";
-  $("discover-job").title = running ? "Espera a que termine la captura" : "";
-  for (const id of ["discovery-mode", "dns-server", "dns-tcp", "dns-espera"]) $(id).disabled = mutating || discovering;
-  $("discovery-server-field").hidden = $("discovery-mode").value !== "nombres";
-  $("stop-discovery").hidden = !discovering;
-  $("stop-discovery").disabled = mutating || disc?.estado === "deteniendo";
-  $("stop-discovery").textContent = disc?.estado === "en_cola" ? "Cancelar descubrimiento" : disc?.estado === "deteniendo" ? "Parada solicitada…" : "Detener";
   $("status-filter-label").hidden = activeTab === "inventory";
   $("service-filter-label").hidden = activeTab !== "inventory";
   $("search").placeholder = activeTab === "inventory" ? "IP, nombre, puerto o producto" : "IP, URL o título";
@@ -603,29 +593,133 @@ function renderVulns() {
     ${item.vulns.length ? `<ul class="vuln-lines">${item.vulns.map(vulnLine).join("")}</ul>` : ""}
   </li>`).join("") + "</ol>";
 }
+// Pestaña DNS de la ficha: sus rangos y lo descubierto, en tablas que pagina el portal. Los nombres vienen de
+// respuestas DNS: se pintan solo con textContent (nodo), nunca con innerHTML.
+let dnsData = null, dnsError = "", dnsAudit = "", dnsSeq = 0, dnsVersion = 0, dnsConsulta = {rp: 1, hp: 1}, dnsRangos = new Set(),
+  dnsRaiz = null, dnsEnviando = false;
+const dnsActivo = () => activeStates.has(dnsData?.descubrimiento?.estado);
+const dnsOcupado = () => dnsActivo() || dnsEnviando;
+async function dnsCargar() {
+  const audit = currentAudit, seq = ++dnsSeq;
+  if (audit !== dnsAudit) {
+    dnsAudit = audit; dnsData = null; dnsError = ""; dnsConsulta = {rp: 1, hp: 1}; dnsRangos = new Set(); dnsRaiz = null;
+    $("dns-server").value = "";  // el servidor de otra ficha no vale aquí: se propone el de esta
+  }
+  try {
+    const data = await request(`/api/audits/${audit}/dns?${new URLSearchParams(dnsConsulta)}`);
+    if (seq !== dnsSeq || audit !== currentAudit) return;
+    dnsData = data; dnsError = "";
+  } catch (error) {
+    if (seq !== dnsSeq || audit !== currentAudit) return;
+    dnsError = error.message;
+  }
+  dnsVersion++;
+  if (activeTab === "discovery" && current) renderResults();
+}
+async function dnsPedir(ruta, cuerpo) {
+  // Lanzar o detener: la respuesta solo trae el estado; la vista entera se vuelve a pedir con la página que se ve.
+  if (dnsEnviando) return;
+  dnsEnviando = true; notice(""); renderResults();
+  try { await request(`/api/audits/${currentAudit}/${ruta}`, cuerpo); }
+  catch (error) { notice(error.message); }
+  finally { dnsEnviando = false; await dnsCargar(); }
+}
+function dnsLanzarRangos(todos) {
+  // Servidor DNS (solo nombres), por TCP y la espera entre consultas. El portal lo vuelve a comprobar todo.
+  const modo = $("discovery-mode").value, servidor = $("dns-server").value.trim(), tcp = $("dns-tcp").checked;
+  const espera = Number($("dns-espera").value || 0);
+  if (!Number.isFinite(espera) || espera < 0 || espera > 10) {
+    notice("La espera entre consultas va de 0 a 10 segundos."); $("dns-espera").focus(); return;
+  }
+  if (modo === "nombres" && tcp && !servidor) {
+    notice("Por TCP hace falta un servidor DNS: el resolvedor de este equipo no sirve."); $("dns-server").focus(); return;
+  }
+  dnsPedir("dns", {modo, rangos: todos ? [] : [...dnsRangos], tcp, ...(espera > 0 ? {espera} : {}),
+    ...(modo === "nombres" && servidor ? {servidor} : {})});
+}
+function tabla(cabeceras, filas) {
+  return nodo("div", {class: "table-wrap"}, nodo("table", {},
+    nodo("thead", {}, nodo("tr", {}, cabeceras.map(texto => nodo("th", {text: texto})))), nodo("tbody", {}, filas)));
+}
+function paginador(datos, clave, etiqueta) {
+  const ir = (pagina) => { dnsConsulta[clave] = pagina; dnsCargar(); };
+  const anterior = nodo("button", {class: "secondary", type: "button", text: "Anterior", "aria-label": `${etiqueta}: página anterior`});
+  const siguiente = nodo("button", {class: "secondary", type: "button", text: "Siguiente", "aria-label": `${etiqueta}: página siguiente`});
+  anterior.disabled = datos.pagina <= 1; siguiente.disabled = datos.pagina >= datos.paginas;
+  anterior.addEventListener("click", () => ir(datos.pagina - 1));
+  siguiente.addEventListener("click", () => ir(datos.pagina + 1));
+  return nodo("div", {class: "paginador"}, nodo("span", {text: `Página ${datos.pagina} de ${datos.paginas} · ${datos.total.toLocaleString("es-ES")} en total`}), anterior, siguiente);
+}
+function dnsTablaRangos(datos, ocupado) {
+  const filas = datos.filas.map(fila => {
+    const casilla = nodo("input", {type: "checkbox", "aria-label": `Marcar ${fila.cidr}`});
+    casilla.checked = dnsRangos.has(fila.cidr); casilla.disabled = ocupado;
+    // Marcar solo cambia el recuento de los botones: la tabla no se repinta y el foco se queda.
+    casilla.addEventListener("change", () => { if (casilla.checked) dnsRangos.add(fila.cidr); else dnsRangos.delete(fila.cidr); dnsBotones(); });
+    const numero = (valor) => nodo("td", {class: "numero", text: valor.toLocaleString("es-ES")});
+    return nodo("tr", {}, nodo("td", {class: "celda-casilla"}, casilla), nodo("td", {}, nodo("code", {text: fila.cidr})),
+      nodo("td", {text: cortar(fila.motivo) || "—"}), numero(fila.direcciones), numero(fila.activos), numero(fila.con_nombre));
+  });
+  if (!filas.length) return nodo("div", {class: "empty-results", text: "La ficha no tiene rangos autorizados. Edítala para añadirlos."});
+  return nodo("div", {}, tabla(["", "Rango", "Motivo", "Direcciones", "Activos", "Con nombre"], filas),
+    datos.paginas > 1 ? paginador(datos, "rp", "Rangos") : null);
+}
+function dnsTablaResultados(datos) {
+  if (!datos.total) return nodo("div", {class: "empty-results", text: "Todavía no hay nombres ni servidores DNS de las IP en alcance."});
+  const filas = datos.filas.map(item => nodo("tr", {}, nodo("td", {}, nodo("code", {text: item.ip})),
+    nodo("td", {text: item.modo === "nombres" ? "Nombre (DNS inverso)" : "Servidor DNS"}),
+    nodo("td", {text: cortar(item.modo === "nombres" ? item.nombre : item.detalle, 253)})));
+  return nodo("div", {}, tabla(["IP", "Qué", "Respuesta"], filas), datos.paginas > 1 ? paginador(datos, "hp", "Encontrado") : null);
+}
+function dnsEstadoTexto(disc) {
+  if (!disc) return "Todavía no se ha lanzado ningún descubrimiento DNS en esta ficha.";
+  const nombre = cortar(disc.nombre, 80);
+  if (disc.estado === "en_cola") return `${nombre}: en cola, empezará cuando termine el trabajo anterior.`;
+  if (disc.estado === "deteniendo") return `${nombre}: deteniendo, no se hacen más consultas.`;
+  if (disc.estado === "en_curso") return `${nombre}: consultando` + (disc.progreso ? ` ${disc.progreso.hechas} de ${disc.progreso.total}` : "") + ". Puedes seguir usando el portal.";
+  if (disc.estado === "completa") return `${nombre}: completado, ${disc.encontrados} resultado(s).`;
+  return `${nombre}: ${labels[disc.estado] || disc.estado}. ${cortar(disc.error, 200)}`;
+}
 function renderDiscovery() {
-  // Lo que anuncia el equipo (nombre, detalle del servidor DNS) puede venir influido por él: todo pasa por escapeHtml.
-  const disc = current.descubrimiento, items = current.descubrimiento_resultados || [];
   $("more").hidden = true;
-  $("result-count").textContent = items.length ? `${items.length} resultado(s)` : "";
-  const key = JSON.stringify(["discovery", currentId, disc, items]);
-  if (key === renderKey) return;
-  renderKey = key;
-  let message = "";
-  if (!disc) message = "Esta ejecución no se ha descubierto todavía. Elige un modo y pulsa «Descubrir» para preguntar por los nombres o los servidores DNS de las IP en alcance.";
-  else if (disc.estado === "en_cola") message = "El descubrimiento empezará cuando termine el trabajo anterior.";
-  else if (disc.estado === "deteniendo") message = "Deteniendo: no se consultan más direcciones.";
-  else if (disc.estado === "en_curso") message = "Consultando las IP en alcance" +
-    (disc.progreso ? ` (${disc.progreso.hechas} de ${disc.progreso.total})` : "") + ". Puedes seguir usando el portal.";
-  else if (disc.estado !== "completa") message = (labels[disc.estado] || disc.estado) + ": " + (disc.error || "el descubrimiento no terminó.");
-  else if (!items.length) message = "No se encontró ningún nombre ni servidor DNS en las IP en alcance.";
-  if (message && !items.length) { $("results").innerHTML = `<div class="empty-results">${escapeHtml(message)}</div>`; return; }
-  const previous = message ? `<div class="notice">${escapeHtml(message + " Se muestra el último descubrimiento completo.")}</div>` : "";
-  $("results").innerHTML = previous + '<ol class="priority-list">' + items.map((item, index) => `<li>
-    <span class="priority-rank">${index + 1}</span>
-    <div class="priority-head"><span class="priority-ip">${escapeHtml(item.ip)}</span><span class="priority-role">${item.modo === "nombres" ? "Nombre (DNS inverso)" : "Servidor DNS"}</span></div>
-    <p class="priority-reason">${item.modo === "nombres" ? escapeHtml(item.nombre) : escapeHtml(item.detalle)}</p>
-  </li>`).join("") + "</ol>";
+  if (!dnsData || dnsAudit !== currentAudit) {
+    $("result-count").textContent = "";
+    $("results").innerHTML = `<div class="empty-results">${escapeHtml(dnsError || "Cargando…")}</div>`;
+    $("stop-discovery").hidden = true; $("dns-estado").textContent = "";
+    dnsRaiz = null; renderKey = "";
+    return;
+  }
+  const disc = dnsData.descubrimiento, activo = dnsActivo(), ocupado = dnsOcupado();
+  $("dns-estado").textContent = dnsEstadoTexto(disc) + (dnsError ? ` No se pudo actualizar: ${dnsError}` : "");
+  $("stop-discovery").hidden = !activo;
+  $("stop-discovery").textContent = disc?.estado === "en_cola" ? "Cancelar" : disc?.estado === "deteniendo" ? "Parada solicitada…" : "Detener";
+  $("stop-discovery").disabled = dnsEnviando || disc?.estado === "deteniendo";
+  const servidor = $("dns-server");
+  if (!servidor.value && dnsData.servidor_sugerido && document.activeElement !== servidor) servidor.value = dnsData.servidor_sugerido;
+  for (const id of ["discovery-mode", "dns-server", "dns-tcp", "dns-espera"]) $(id).disabled = activo;
+  $("discovery-server-field").hidden = $("discovery-mode").value !== "nombres";
+  $("result-count").textContent = `${dnsData.rangos.total} rango(s) / ${dnsData.resultados.total} resultado(s)`;
+  const nueva = !dnsRaiz || !$("results").contains(dnsRaiz);
+  const key = `dns|${currentAudit}|${dnsVersion}|${dnsEnviando}`;
+  // Las tablas solo se repintan si cambian los datos.
+  if (nueva || key !== renderKey) {
+    renderKey = key;
+    const boton = (clase, todos, datos) => { const b = nodo("button", {class: clase, type: "button", ...datos}); b.addEventListener("click", () => dnsLanzarRangos(todos)); return b; };
+    dnsRaiz = nodo("div", {class: "dns-vista"},
+      nodo("section", {}, nodo("h3", {text: "Rangos de la ficha"}),
+        nodo("div", {class: "dns-acciones"}, boton("secondary", false, {"data-dns-marcados": ""}), boton("primary", true, {"data-dns-todos": ""})),
+        dnsTablaRangos(dnsData.rangos, ocupado)),
+      nodo("section", {}, nodo("h3", {text: "Encontrado"}), dnsTablaResultados(dnsData.resultados)));
+    $("results").replaceChildren(dnsRaiz);
+  }
+  dnsBotones();
+}
+function dnsBotones() {
+  if (!dnsRaiz || !dnsData) return;
+  const ocupado = dnsOcupado();
+  const marcar = (selector, texto, deshabilitado) => { const b = dnsRaiz.querySelector(selector); b.textContent = texto; b.disabled = deshabilitado; };
+  marcar("[data-dns-marcados]", `Lanzar en los marcados (${dnsRangos.size})`, ocupado || !dnsRangos.size);
+  marcar("[data-dns-todos]", "Lanzar en todos", ocupado || !dnsData.rangos.total);
 }
 const ORIGEN_LABEL = {gowitness: "gowitness", ia: "IA", nmap: "Nmap"};
 function versionTags(ip, puerto) {
@@ -749,6 +843,8 @@ async function poll() {
       const detail = await request("/api/jobs/" + id);
       if (id === currentId && version === viewVersion && !mutating) {
         current = detail; render();
+        // El avance y el final de un descubrimiento DNS se ven sin recargar.
+        if (activeTab === "discovery" && (dnsActivo() || dnsAudit !== currentAudit)) await dnsCargar();
         if (activeTab === "logs") await loadLogs();
       }
     }
@@ -898,7 +994,7 @@ $("upload-form").addEventListener("submit", async event => {
 });
 $("jobs").addEventListener("click", event => { const button = event.target.closest("[data-id]"); if (button) selectJob(button.dataset.id).catch(error => notice(error.message)); });
 for (const id of ["range-filter","subnet-filter","status-filter","service-filter","hide-empty","search"]) $(id).addEventListener(id === "search" ? "input" : "change", () => { shown=60; updateFilters(); renderResults(); });
-document.querySelectorAll("[data-tab]").forEach(button => button.addEventListener("click", () => { activeTab=button.dataset.tab; shown=60; render(); if (activeTab === "logs") loadLogs().catch(error=>notice(error.message)); if (activeTab === "priority") loadModels(); }));
+document.querySelectorAll("[data-tab]").forEach(button => button.addEventListener("click", () => { activeTab=button.dataset.tab; shown=60; render(); if (activeTab === "logs") loadLogs().catch(error=>notice(error.message)); if (activeTab === "priority") loadModels(); if (activeTab === "discovery") dnsCargar(); }));
 $("more").addEventListener("click", () => { shown += 60; renderResults(); });
 async function action(type, body = {}) {
   if (mutating) return;
@@ -942,20 +1038,8 @@ $("test-credentials").addEventListener("click", () => {
 $("stop-credentials").addEventListener("click", () => action("detener-credenciales"));
 $("cross-vulns").addEventListener("click", () => action("cruzar-vulnerabilidades"));
 $("stop-vulns").addEventListener("click", () => action("detener-vulnerabilidades"));
-$("discover-job").addEventListener("click", () => {
-  // Servidor DNS (solo nombres), por TCP y la espera entre consultas. El portal lo vuelve a comprobar todo.
-  const modo = $("discovery-mode").value, servidor = $("dns-server").value.trim(), tcp = $("dns-tcp").checked;
-  const espera = Number($("dns-espera").value || 0);
-  if (!Number.isFinite(espera) || espera < 0 || espera > 10) {
-    notice("La espera entre consultas va de 0 a 10 segundos."); $("dns-espera").focus(); return;
-  }
-  if (modo === "nombres" && tcp && !servidor) {
-    notice("Por TCP hace falta un servidor DNS: el resolvedor de este equipo no sirve."); $("dns-server").focus(); return;
-  }
-  action("descubrir", {modo, tcp, ...(espera > 0 ? {espera} : {}), ...(modo === "nombres" && servidor ? {servidor} : {})});
-});
 $("discovery-mode").addEventListener("change", () => { $("discovery-server-field").hidden = $("discovery-mode").value !== "nombres"; });
-$("stop-discovery").addEventListener("click", () => action("detener-descubrimiento"));
+$("stop-discovery").addEventListener("click", () => dnsPedir("dns-detener", {}));
 async function detectNetworks(fill) {
   // Lee las interfaces, las rutas de VPN y Tailscale del equipo (solo sugiere); el alcance lo revisa el usuario.
   $("detect-vpn").hidden = true;          // la lista de un clic anterior no sobrevive a uno que no encuentra nada

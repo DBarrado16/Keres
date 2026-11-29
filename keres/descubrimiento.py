@@ -35,13 +35,19 @@ OUT_OF_SCOPE = {targets.Scope.EXCLUDED: "Excluida del alcance: no se consulta",
                 targets.Scope.OUT: "Fuera de alcance: no se consulta"}
 
 
-def expand(networks: list[str], limit: int = MAX_ADDRESSES) -> list[str]:
-    """Rangos CIDR -> direcciones individuales, en orden y sin duplicados."""
+def check_size(networks: list[str], limit: int = MAX_ADDRESSES) -> list:
+    """Las redes de `networks`; ValueError si entre todas pasan del límite de direcciones (sin enumerarlas)."""
     nets = [ipaddress.ip_network(item, strict=False) for item in networks if str(item).strip()]
     total = sum(net.num_addresses - 2 if net.num_addresses > 2 else net.num_addresses for net in nets)
     if total > limit:
         raise ValueError(f"El descubrimiento admite hasta {limit:,} direcciones y este alcance tiene {total:,}. "
                          "Acota los rangos autorizados de la ficha.".replace(",", "."))
+    return nets
+
+
+def expand(networks: list[str], limit: int = MAX_ADDRESSES) -> list[str]:
+    """Rangos CIDR -> direcciones individuales, en orden y sin duplicados."""
+    nets = check_size(networks, limit)
     found: dict[str, None] = {}
     for net in nets:
         for address in (net.hosts() if net.num_addresses > 2 else net):

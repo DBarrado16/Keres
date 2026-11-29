@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
+import ipaddress
 import json
 from pathlib import Path
 import sqlite3
@@ -596,20 +597,20 @@ def credential_results(con, import_id: str) -> list[dict]:
     return [r for r in rows if current.status(r["ip"]) == current.IN]
 
 
-def start_discovery(con, import_id: str, options: dict, created: str | None = None) -> str:
-    """Crea en cola un descubrimiento; el último completo se conserva hasta que este termine bien."""
-    source = con.execute("SELECT auditoria_id, nombre FROM ejecucion WHERE id = ? AND tipo = 'importacion'",
-                         (import_id,)).fetchone()
-    if source is None:
-        raise FileNotFoundError("Importación no encontrada")
+def start_discovery(con, audit_id: str, options: dict, nombre: str, created: str | None = None) -> str:
+    """Crea en cola un descubrimiento DNS de la ficha (`origen_id` NULL: no cuelga de una importación).
+
+    Los anteriores que no terminaron bien se borran (no guardaron nada); los completos se quedan, porque sus nombres
+    siguen valiendo: uno nuevo sobre otros rangos no borra lo de los demás."""
+    if not audit_exists(con, audit_id):
+        raise FileNotFoundError("Ficha no encontrada")
     disc_id = uuid.uuid4().hex
     with con:
-        con.execute("DELETE FROM ejecucion WHERE origen_id = ? AND tipo = 'descubrimiento' AND estado <> 'completa'",
-                    (import_id,))
+        con.execute("DELETE FROM ejecucion WHERE auditoria_id = ? AND tipo = 'descubrimiento' AND origen_id IS NULL "
+                    "AND estado NOT IN ('completa', 'en_cola', 'en_curso', 'deteniendo')", (audit_id,))
         con.execute("INSERT INTO ejecucion (id, auditoria_id, tipo, origen_id, nombre, estado, opciones, creada) "
-                    "VALUES (?, ?, 'descubrimiento', ?, ?, 'en_cola', ?, ?)",
-                    (disc_id, source["auditoria_id"], import_id, source["nombre"],
-                     json.dumps(options, ensure_ascii=False), created or now()))
+                    "VALUES (?, ?, 'descubrimiento', NULL, ?, 'en_cola', ?, ?)",
+                    (disc_id, audit_id, nombre, json.dumps(options, ensure_ascii=False), created or now()))
     return disc_id
 
 
@@ -618,8 +619,35 @@ def begin_discovery(con, disc_id: str) -> bool:
         return _set_state(con, disc_id, "en_curso", only_from="en_cola")
 
 
-def stop_discovery(con, import_id: str) -> str | None:
-    row = _derived(con, import_id, "descubrimiento")
+def discovery_of(con, audit_id: str) -> dict | None:
+    """El último descubrimiento DNS de la ficha: `{id, nombre, estado, error, opciones, terminada, encontrados}`."""
+    row = con.execute("SELECT id, nombre, estado, error, opciones, terminada FROM ejecucion WHERE auditoria_id = ? "
+                      "AND tipo = 'descubrimiento' AND origen_id IS NULL ORDER BY creada DESC, rowid DESC LIMIT 1",
+                      (audit_id,)).fetchone()
+    if row is None:
+        return None
+    encontrados = con.execute("SELECT (SELECT COUNT(*) FROM observacion_activo WHERE ejecucion_id = ?) + "
+                              "(SELECT COUNT(*) FROM observacion WHERE ejecucion_id = ?)", (row["id"], row["id"])).fetchone()[0]
+    return {"id": row["id"], "nombre": row["nombre"], "estado": row["estado"], "error": row["error"],
+            "opciones": json.loads(row["opciones"]), "terminada": row["terminada"], "encontrados": encontrados}
+
+
+def discovery_status(con, disc_id: str) -> dict | None:
+    """Estado, error y opciones de un descubrimiento por su id; None si ya no existe."""
+    row = con.execute("SELECT estado, error, opciones FROM ejecucion WHERE id = ? AND tipo = 'descubrimiento'",
+                      (disc_id,)).fetchone()
+    return {"estado": row["estado"], "error": row["error"], "opciones": json.loads(row["opciones"])} if row else None
+
+
+def include_rules(con, audit_id: str) -> list[tuple[str, str]]:
+    """Las reglas `incluir` de la ficha, en el orden en que se escribieron: [(cidr, motivo)]."""
+    return [(row["cidr"], row["motivo"]) for row in con.execute(
+        "SELECT cidr, motivo FROM alcance WHERE auditoria_id = ? AND tipo = 'incluir' ORDER BY id", (audit_id,))]
+
+
+def stop_discovery(con, audit_id: str) -> str | None:
+    """Cancela (en cola) o pide parar (en curso) el último descubrimiento de la ficha; None si no había ninguno en marcha."""
+    row = discovery_of(con, audit_id)
     if row is None:
         return None
     with con:
@@ -628,11 +656,6 @@ def stop_discovery(con, import_id: str) -> str | None:
         if _set_state(con, row["id"], "deteniendo", only_from="en_curso"):
             return "deteniendo"
     return None
-
-
-def discovery_status(con, import_id: str) -> dict | None:
-    row = _derived(con, import_id, "descubrimiento")
-    return {"estado": row["estado"], "error": row["error"]} if row else None
 
 
 def start_scan(con, audit_id: str, options: dict, created: str | None = None) -> str:
@@ -752,25 +775,39 @@ def finish_discovery(con, disc_id: str, rows: list[dict]) -> None:
                 con.execute("INSERT INTO observacion (ejecucion_id, servicio_id, nombre, tunel, producto, version, detalle, cpe, scripts) "
                             "VALUES (?, ?, 'domain', '', '', '', ?, '[]', '[]')", (disc_id, service, row["detalle"]))
         _set_state(con, disc_id, "completa")
-        con.execute("DELETE FROM ejecucion WHERE tipo = 'descubrimiento' AND id <> ? "
-                    "AND origen_id = (SELECT origen_id FROM ejecucion WHERE id = ?)", (disc_id, disc_id))
 
 
-def discovery_results(con, import_id: str) -> list[dict]:
-    """Lo que encontró el último descubrimiento completo de una importación; solo activos en el alcance vigente.
+def discovery_results(con, audit_id: str) -> list[dict]:
+    """Lo encontrado por los descubrimientos de la ficha, por IP; solo activos en el alcance vigente.
 
-    Solo el completo guarda observaciones (finish_discovery), así que uno posterior a medias no lo tapa.
+    De cada activo vale el nombre de su último descubrimiento, y de cada servicio su última respuesta. Solo el
+    completo guarda observaciones (finish_discovery), así que uno posterior a medias no tapa nada.
     """
-    suyas = "o.ejecucion_id IN (SELECT id FROM ejecucion WHERE origen_id = ? AND tipo = 'descubrimiento')"
-    nombres = con.execute("SELECT a.ip, o.nombres AS dato FROM observacion_activo o "
-                          "JOIN activo a ON a.id = o.activo_id WHERE " + suyas, (import_id,)).fetchall()
-    servidores = con.execute("SELECT a.ip, o.detalle FROM observacion o JOIN servicio s ON s.id = o.servicio_id "
-                             "JOIN activo a ON a.id = s.activo_id WHERE " + suyas, (import_id,)).fetchall()
-    filas = [{"ip": r["ip"], "modo": "nombres", "nombre": (nn[0] if (nn := json.loads(r["dato"])) else ""), "detalle": ""}
-             for r in nombres]
-    filas += [{"ip": r["ip"], "modo": "servidores", "nombre": "", "detalle": r["detalle"]} for r in servidores]
-    current = scope(con, audit_of(con, import_id))
+    suyos = "a.auditoria_id = ? AND e.tipo = 'descubrimiento' ORDER BY o.id"
+    nombres = {r["ip"]: (json.loads(r["dato"]) or [""])[0] for r in con.execute(
+        "SELECT a.ip, o.nombres AS dato FROM observacion_activo o JOIN activo a ON a.id = o.activo_id "
+        "JOIN ejecucion e ON e.id = o.ejecucion_id WHERE " + suyos, (audit_id,))}
+    servidores = {(r["ip"], r["protocolo"]): r["detalle"] for r in con.execute(
+        "SELECT a.ip, s.protocolo, o.detalle FROM observacion o JOIN servicio s ON s.id = o.servicio_id "
+        "JOIN activo a ON a.id = s.activo_id JOIN ejecucion e ON e.id = o.ejecucion_id WHERE " + suyos, (audit_id,))}
+    filas = [{"ip": ip, "modo": "nombres", "nombre": nombre, "detalle": ""} for ip, nombre in nombres.items()]
+    filas += [{"ip": ip, "modo": "servidores", "nombre": "", "detalle": detalle}
+              for (ip, _), detalle in servidores.items()]
+    current = scope(con, audit_id)
+    filas.sort(key=lambda f: (ipaddress.ip_address(f["ip"]).version, int(ipaddress.ip_address(f["ip"])), f["modo"]))
     return [f for f in filas if current.status(f["ip"]) == current.IN]
+
+
+def asset_names(con, audit_id: str) -> dict[str, list[str]]:
+    """Los nombres de cada activo de la ficha, en el orden de los activos: los de su último Nmap (u otra ejecución que
+    no sea un descubrimiento) más los de su último descubrimiento, sin repetir."""
+    ultimos: dict[tuple[int, bool], list] = {}
+    for row in con.execute("SELECT o.activo_id, o.nombres, e.tipo = 'descubrimiento' AS dns FROM observacion_activo o "
+                           "JOIN activo a ON a.id = o.activo_id JOIN ejecucion e ON e.id = o.ejecucion_id "
+                           "WHERE a.auditoria_id = ? ORDER BY o.id", (audit_id,)):
+        ultimos[(row["activo_id"], bool(row["dns"]))] = json.loads(row["nombres"])
+    return {row["ip"]: list(dict.fromkeys(ultimos.get((row["id"], False), []) + ultimos.get((row["id"], True), [])))
+            for row in con.execute("SELECT id, ip FROM activo WHERE auditoria_id = ? ORDER BY id", (audit_id,))}
 
 
 def _set_state(con: sqlite3.Connection, execution_id: str, state: str, error: str = "",
@@ -1040,7 +1077,9 @@ def paquete_ia(con: sqlite3.Connection, audit_id: str, root: Path) -> dict:
     ultima_obs: dict[int, sqlite3.Row] = {}
     for row in con.execute(
             "SELECT s.id AS servicio_id, o.* FROM observacion o JOIN servicio s ON s.id = o.servicio_id "
-            "JOIN activo a ON a.id = s.activo_id WHERE a.auditoria_id = ? ORDER BY o.id", (audit_id,)):
+            "JOIN activo a ON a.id = s.activo_id JOIN ejecucion e ON e.id = o.ejecucion_id "
+            # Lo del descubrimiento va primero: solo vale si ningún Nmap vio ese servicio (53 tcp o udp).
+            "WHERE a.auditoria_id = ? ORDER BY e.tipo <> 'descubrimiento', o.id", (audit_id,)):
         ultima_obs[row["servicio_id"]] = row
     ultima_captura: dict[int, sqlite3.Row] = {}
     for row in con.execute(
@@ -1052,12 +1091,16 @@ def paquete_ia(con: sqlite3.Connection, audit_id: str, root: Path) -> dict:
             "WHERE a.auditoria_id = ? AND c.estado != 'pendiente' ORDER BY c.id", (audit_id,)):
         ultima_captura[row["servicio_id"]] = row
     activos, omitidos = [], 0
+    # El descubrimiento DNS solo aporta nombres: no tapa al Nmap, ni un Nmap posterior borra lo descubierto.
+    todos_nombres = asset_names(con, audit_id)
     for asset in con.execute("SELECT id, ip FROM activo WHERE auditoria_id = ? ORDER BY id", (audit_id,)).fetchall():
         if alcance.status(asset["ip"]) != targets.Scope.IN:
             omitidos += 1
             continue
-        seen = con.execute("SELECT ejecucion_id, nombres, scripts FROM observacion_activo WHERE activo_id = ? "
-                           "ORDER BY id DESC LIMIT 1", (asset["id"],)).fetchone()
+        # Lo último que dijo un Nmap (scripts y su <host>).
+        seen = con.execute("SELECT o.ejecucion_id, o.scripts FROM observacion_activo o "
+                           "JOIN ejecucion e ON e.id = o.ejecucion_id WHERE o.activo_id = ? "
+                           "AND e.tipo <> 'descubrimiento' ORDER BY o.id DESC LIMIT 1", (asset["id"],)).fetchone()
         xml, truncado = _nmap_xml_del_host(con, root, asset["ip"], seen["ejecucion_id"]) if seen else ("", False)
         servicios = []
         for svc in con.execute("SELECT id, protocolo, puerto FROM servicio WHERE activo_id = ? "
@@ -1080,7 +1123,7 @@ def paquete_ia(con: sqlite3.Connection, audit_id: str, root: Path) -> dict:
                                               "tls": json.loads(cap["tls"]), "html": cap["html"],
                                               "html_truncado": bool(cap["html_truncado"])}
             servicios.append(item)
-        activos.append({"ip": asset["ip"], "nombres": json.loads(seen["nombres"]) if seen else [],
+        activos.append({"ip": asset["ip"], "nombres": todos_nombres[asset["ip"]],
                         "scripts": json.loads(seen["scripts"]) if seen else [],
                         "nmap_xml": xml, "nmap_xml_truncado": truncado, "servicios": servicios})
     nombre = con.execute("SELECT nombre FROM auditoria WHERE id = ?", (audit_id,)).fetchone()

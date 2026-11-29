@@ -25,7 +25,7 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 import uuid
 import webbrowser
 from xml.etree.ElementTree import ParseError
@@ -86,6 +86,7 @@ STATIC_FILES = {
 }
 MAX_BODY = 32 * 1024 * 1024
 ACTIVE = {"en_cola", "en_curso", "deteniendo"}
+DNS_PAGINA = 50  # filas por página en las tablas de la pestaña DNS
 # Datos del cruce de vulnerabilidades, dentro de la carpeta de datos del portal: los feeds de la NVD
 # (temporales), y los ficheros públicos de exploits ya descargados (exploits.KEV_FICHERO y EXPLOITDB_FICHERO).
 CARPETA_VULNS = "vulnerabilidades"
@@ -260,7 +261,7 @@ class PortalStore:
         self.analysis_progress = {}
         # Servicios ya probados de la prueba de credenciales en curso; solo en memoria, como el análisis.
         self.credential_progress = {}
-        # Direcciones ya consultadas del descubrimiento en curso; solo en memoria, como el análisis.
+        # Direcciones ya consultadas de cada descubrimiento en curso, por su id; solo en memoria, como el análisis.
         self.discovery_progress = {}
         # Preset y trozo en curso de cada escaneo Nmap activo; solo en memoria, como el análisis.
         self.scan_progress = {}
@@ -977,8 +978,6 @@ class PortalStore:
             response["prioridades"] = auditoria.priorities(con, job_id)
             response["credenciales"] = auditoria.credential_status(con, job_id)
             response["credenciales_resultados"] = auditoria.credential_results(con, job_id)
-            response["descubrimiento"] = auditoria.discovery_status(con, job_id)
-            response["descubrimiento_resultados"] = auditoria.discovery_results(con, job_id)
             response["version"] = auditoria.version_status(con, job_id)
             response["versiones"] = auditoria.version_readings(con, job_id)
             response["vuln"] = auditoria.vuln_status(con, job_id)
@@ -987,15 +986,12 @@ class PortalStore:
         with self.lock:
             progress = self.analysis_progress.get(job_id)
             progreso_c = self.credential_progress.get(job_id)
-            progreso_d = self.discovery_progress.get(job_id)
             progreso_v = self.version_progress.get(job_id)
             progreso_vuln = self.vuln_progress.get(job_id)
         if progress and response["analisis"] and response["analisis"]["estado"] in ACTIVE:
             response["analisis"]["progreso"] = progress
         if progreso_c and response["credenciales"] and response["credenciales"]["estado"] in ACTIVE:
             response["credenciales"]["progreso"] = progreso_c
-        if progreso_d and response["descubrimiento"] and response["descubrimiento"]["estado"] in ACTIVE:
-            response["descubrimiento"]["progreso"] = progreso_d
         if progreso_v and response["version"] and response["version"]["estado"] in ACTIVE:
             response["version"]["progreso"] = progreso_v
         if progreso_vuln and response["vuln"] and response["vuln"]["estado"] in ACTIVE:
@@ -1872,12 +1868,58 @@ class PortalStore:
                 shutil.rmtree(import_dir, ignore_errors=True)
             raise
 
-    def discover(self, job_id, payload=None):
-        """Encola el descubrimiento DNS de los hosts en alcance; solo lee la base al encolar."""
-        payload = payload if isinstance(payload, dict) else {}
-        modo = payload.get("modo", "nombres")
+    # -- DNS de la ficha: sus rangos y lo descubierto (docs/CONTRATOS.md 0.3) ------------------------------------
+
+    @staticmethod
+    def _pagina(filas, pagina, tam=DNS_PAGINA):
+        """Un trozo de `filas` para la tabla: la página pedida (de 1 en adelante), recortada a las que hay."""
+        paginas = max(1, -(-len(filas) // tam))
+        try:
+            pagina = min(max(1, int(pagina)), paginas)
+        except (TypeError, ValueError):
+            pagina = 1
+        return {"filas": filas[(pagina - 1) * tam:pagina * tam], "total": len(filas), "pagina": pagina, "paginas": paginas}
+
+    def dns(self, audit_id, consulta=None):
+        """La pestaña DNS: estado del último descubrimiento, rangos de la ficha y lo encontrado, paginados.
+
+        `consulta`: `rp` (página de rangos) y `hp` (página de lo encontrado). Solo lee la base."""
+        consulta = consulta or {}
+        with closing(self.database()) as con:
+            if not auditoria.audit_exists(con, audit_id):
+                raise FileNotFoundError("Ficha no encontrada")
+            # Normalizadas como las juzga el alcance (una IPv6 mapeada es su IPv4), para que el rango de cada IP case.
+            reglas = [(str(targets.Scope([cidr]).include[0]), motivo)
+                      for cidr, motivo in auditoria.include_rules(con, audit_id)]
+            nombres = auditoria.asset_names(con, audit_id)
+            estado = auditoria.discovery_of(con, audit_id)
+            resultados = auditoria.discovery_results(con, audit_id)
+        # El rango de cada IP como en el resto del portal: el más específico.
+        resolver = targets.SubnetResolver([cidr for cidr, _ in reglas])
+        activos, con_nombre = {}, {}
+        for ip, lista in nombres.items():
+            rango = resolver.resolve(ip)[0]
+            activos[rango] = activos.get(rango, 0) + 1
+            con_nombre[rango] = con_nombre.get(rango, 0) + bool(lista)
+        rangos = [{"cidr": cidr, "motivo": motivo, "direcciones": ipaddress.ip_network(cidr, strict=False).num_addresses,
+                   "activos": activos.get(cidr, 0), "con_nombre": con_nombre.get(cidr, 0)} for cidr, motivo in reglas]
+        if estado and estado["estado"] in ACTIVE:
+            with self.lock:
+                progreso = self.discovery_progress.get(estado["id"])
+            if progreso:
+                estado["progreso"] = progreso
+        return {"descubrimiento": estado, "servidor_sugerido": (estado or {}).get("opciones", {}).get("servidor", ""),
+                "rangos": self._pagina(rangos, consulta.get("rp", 1)),
+                "resultados": self._pagina(resultados, consulta.get("hp", 1))}
+
+    def dns_lanzar(self, audit_id, payload):
+        """Encola un descubrimiento DNS de la ficha, `nombres` o `servidores`, sobre sus rangos (`rangos`, vacío =
+        todos). Solo lee la base al encolar."""
+        if not isinstance(payload, dict):
+            raise ValueError("Carga inválida")
+        modo = payload.get("modo")
         if modo not in descubrimiento.MODES:
-            raise ValueError(f"Modo de descubrimiento desconocido: {modo}")
+            raise ValueError(f"Modo de descubrimiento desconocido: {str(modo)[:40]}")
         servidor = payload.get("servidor") if modo == "nombres" else None
         servidor = descubrimiento.check_server(servidor) if servidor and str(servidor).strip() else None
         tcp = payload.get("tcp", False)
@@ -1886,61 +1928,78 @@ class PortalStore:
         espera = _espera_dns(payload.get("espera", 0))
         if tcp and modo == "nombres" and servidor is None:
             raise ValueError(descubrimiento.SIN_SERVIDOR_TCP)
-        opciones = ({"modo": modo} | ({"servidor": servidor} if servidor else {}) | ({"tcp": True} if tcp else {})
-                    | ({"espera": espera} if espera else {}))
         with self.lock:
-            meta = self._meta(job_id)
-            if self.closing or meta["estado"] in ACTIVE:
-                raise Conflict("Espera a que termine la captura antes de descubrir.")
+            if self.closing:
+                raise Conflict("El portal se está cerrando.")
             with closing(self.database()) as con:
-                estado = auditoria.discovery_status(con, job_id)
+                if not auditoria.audit_exists(con, audit_id):
+                    raise FileNotFoundError("Ficha no encontrada")
+                estado = auditoria.discovery_of(con, audit_id)
                 if estado and estado["estado"] in ACTIVE:
-                    raise Conflict("Ya hay un descubrimiento de esta ejecución en marcha.")
-                alcance = auditoria.scope(con, auditoria.audit_of(con, job_id))
+                    raise Conflict("Ya hay un descubrimiento DNS de esta ficha en marcha.")
+                alcance = auditoria.scope(con, audit_id)
                 if not alcance.include:
                     raise Conflict("Define el alcance de la ficha antes de descubrir.")
                 # Preguntar a un servidor DNS es conectar con él: tiene que estar en alcance (se recomprueba en cada consulta).
                 if servidor and alcance.status(servidor) != alcance.IN:
                     raise Conflict(f"El servidor DNS {servidor} no está en el alcance de la ficha.")
-                disc_id = auditoria.start_discovery(con, job_id, opciones)
-            self.pending.put(("descubrimiento", (job_id, disc_id, opciones)))
-        return self.detail(job_id)
+                reglas = {str(red) for red in alcance.include}
+                pedidos = payload.get("rangos") or sorted(reglas)
+                if not isinstance(pedidos, list):
+                    raise ValueError("Lista de rangos inválida")
+                rangos = []
+                for texto in pedidos:
+                    try:
+                        red = str(targets.Scope([str(texto)]).include[0])
+                    except ValueError:
+                        raise ValueError(f"Rango inválido: {str(texto)[:60]}") from None
+                    if red not in reglas:
+                        raise ValueError(f"El rango {red} no es un rango autorizado de la ficha.")
+                    rangos.append(red)
+                rangos = list(dict.fromkeys(rangos))
+                descubrimiento.check_size(rangos)  # el límite se avisa ya, sin enumerar las direcciones
+                opciones = ({"modo": modo, "rangos": rangos} | ({"servidor": servidor} if servidor else {})
+                            | ({"tcp": True} if tcp else {}) | ({"espera": espera} if espera else {}))
+                nombre = (f"DNS inverso · {len(rangos)} rango(s)" if modo == "nombres"
+                          else f"Servidores DNS · {len(rangos)} rango(s)")
+                disc_id = auditoria.start_discovery(con, audit_id, opciones, nombre)
+                estado = auditoria.discovery_of(con, audit_id)
+            self.pending.put(("descubrimiento", (audit_id, disc_id)))
+        return {"descubrimiento": estado}
 
-    def stop_discovery(self, job_id):
-        with self.lock:
-            self._meta(job_id)
-            with closing(self.database()) as con:
-                if auditoria.stop_discovery(con, job_id) is None:
-                    raise Conflict("Esta ejecución no tiene un descubrimiento en marcha.")
-        return self.detail(job_id)
+    def dns_detener(self, audit_id):
+        with self.lock, closing(self.database()) as con:
+            if not auditoria.audit_exists(con, audit_id):
+                raise FileNotFoundError("Ficha no encontrada")
+            if auditoria.stop_discovery(con, audit_id) is None:
+                raise Conflict("Esta ficha no tiene un descubrimiento DNS en marcha.")
+            return {"descubrimiento": auditoria.discovery_of(con, audit_id)}
 
-    def _run_discovery(self, job_id, disc_id, opciones):
+    def _run_discovery(self, audit_id, disc_id):
         try:
-            self._discover(job_id, disc_id, opciones)
+            self._discover(audit_id, disc_id)
         except Exception as exc:
-            print(f"Error del portal: no se pudo completar el descubrimiento de {job_id}: {exc}", file=sys.stderr)
+            print(f"Error del portal: no se pudo completar el descubrimiento {disc_id}: {exc}", file=sys.stderr)
             try:
                 with closing(self.database()) as con:
                     auditoria.set_state(con, disc_id, "error",
                                         "No se pudo completar el descubrimiento. Consulta la terminal del portal.")
             except Exception as again:
-                print(f"Error del portal: no se pudo cerrar el descubrimiento de {job_id}: {again}", file=sys.stderr)
+                print(f"Error del portal: no se pudo cerrar el descubrimiento {disc_id}: {again}", file=sys.stderr)
 
-    def _discover(self, job_id, disc_id, opciones):
-        modo, tcp = opciones["modo"], bool(opciones.get("tcp"))
+    def _discover(self, audit_id, disc_id):
         with closing(self.database()) as con:
             if not auditoria.begin_discovery(con, disc_id):
-                return  # se canceló en la cola, o otro lo sustituyó
-            audit_id = auditoria.audit_of(con, job_id)
-            alcance = auditoria.scope(con, audit_id)
+                return  # se canceló en la cola
+            opciones = auditoria.discovery_status(con, disc_id)["opciones"]
+        modo, tcp = opciones["modo"], bool(opciones.get("tcp"))
         vivo = _AlcanceVivo(self, audit_id)
-
         detenido = threading.Event()
 
         def parar():
             if not self.closing:
                 with closing(self.database()) as con:
-                    estado = auditoria.discovery_status(con, job_id)
+                    estado = auditoria.discovery_status(con, disc_id)
                 if estado is not None and estado["estado"] != "deteniendo":
                     return False
             detenido.set()
@@ -1948,25 +2007,25 @@ class PortalStore:
 
         def avance(hechas, total):
             with self.lock:
-                self.discovery_progress[job_id] = {"hechas": hechas, "total": total}
+                self.discovery_progress[disc_id] = {"hechas": hechas, "total": total}
 
         try:
-            direcciones = descubrimiento.expand([str(n) for n in alcance.include])
+            direcciones = descubrimiento.expand(opciones.get("rangos", []))
             filas = descubrimiento.sweep(direcciones, modo, self.dns_dominio, scope=vivo, server=opciones.get("servidor"),
                                          delay=opciones.get("espera", 0.0), tcp=tcp, stop=parar, progress=avance)
             rows = [fila | {"modo": modo, "protocolo": "tcp" if tcp else "udp"} for fila in filas]
             state, error = "completa", ""
             if detenido.is_set():
-                # sweep no lanza al parar: devuelve lo consultado hasta ahí. A medias no sustituye al anterior.
+                # sweep no lanza al parar: devuelve lo consultado hasta ahí. A medias no se guarda.
                 state = "interrumpida"
                 error = "El portal se cerró antes de terminar." if self.closing else "Detenido desde el portal antes de terminar."
         except Exception as exc:
-            print(f"Error del portal: no se pudo descubrir en {job_id}: {exc}", file=sys.stderr)
+            print(f"Error del portal: no se pudo descubrir en {disc_id}: {exc}", file=sys.stderr)
             rows, state = [], "error"
             error = str(exc) if isinstance(exc, ValueError) else "No se pudo completar el descubrimiento. Consulta la terminal del portal."
         finally:
             with self.lock:
-                self.discovery_progress.pop(job_id, None)
+                self.discovery_progress.pop(disc_id, None)
         with closing(self.database()) as con:
             if state == "completa":
                 auditoria.finish_discovery(con, disc_id, rows)
@@ -2399,6 +2458,13 @@ class PortalHandler(BaseHTTPRequestHandler):
                         raise ValueError("Carga inválida")
                     self.json(store.scan_summary(parts[2], payload.get("rangos", []), payload.get("presets", [])))
                     return
+                if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                        and parts[3] in ("dns", "dns-detener")):
+                    if parts[3] == "dns":
+                        self.json(store.dns_lanzar(parts[2], payload), 202)
+                    else:
+                        self.json(store.dns_detener(parts[2]))
+                    return
                 if (len(parts) == 4 and parts[:2] == ["api", "escaneos"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
                         and parts[3] == "detener"):
                     self.json(store.stop_scan(parts[2]))
@@ -2422,17 +2488,11 @@ class PortalHandler(BaseHTTPRequestHandler):
                     if parts[3] == "detener-credenciales":
                         self.json(store.stop_credentials(parts[2]))
                         return
-                    if parts[3] == "descubrir":
-                        self.json(store.discover(parts[2], payload), 202)
-                        return
                     if parts[3] == "cruzar-vulnerabilidades":
                         self.json(store.cross_vulns(parts[2], payload), 202)
                         return
                     if parts[3] == "detener-vulnerabilidades":
                         self.json(store.stop_vulns(parts[2]))
-                        return
-                    if parts[3] == "detener-descubrimiento":
-                        self.json(store.stop_discovery(parts[2]))
                         return
                     if parts[3] == "delete":
                         self.json(store.delete(parts[2]))
@@ -2455,6 +2515,11 @@ class PortalHandler(BaseHTTPRequestHandler):
             if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
                     and parts[3] == "escaneos"):
                 self.json(store.scans(parts[2]))
+                return
+            if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
+                    and parts[3] == "dns"):
+                consulta = {clave: valores[0] for clave, valores in parse_qs(urlsplit(self.path).query).items()}
+                self.json(store.dns(parts[2], consulta))
                 return
             if (len(parts) == 4 and parts[:2] == ["api", "audits"] and re.fullmatch(r"[a-f0-9]{32}", parts[2])
                     and parts[3] == "paquete-ia"):

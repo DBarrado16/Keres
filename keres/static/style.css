@@ -213,6 +213,13 @@ tr:hover td { background: var(--selection); }
 .model-choice input { width: min(240px, 100%); min-height: 34px; padding: 6px 8px; font-size: 12px; }
 .model-choice.ia-url input { width: min(340px, 100%); }
 .model-choice.dns-espera input { width: 72px; }
+/* Pestaña DNS: rangos de la ficha y lo encontrado, con selección y páginas. */
+.inventory-tools .dns-estado { flex-basis: 100%; font-size: 12px; color: var(--muted); margin: 0; }
+.dns-vista h3 { font-size: 14px; font-weight: 600; margin: 18px 0 8px; }
+.dns-acciones { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
+.dns-vista td.numero { text-align: right; font-variant-numeric: tabular-nums; }
+.dns-vista .celda-casilla { width: 32px; }
+.paginador { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 10px; font-size: 12px; color: var(--muted); }
 .ia-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-top: 12px; }
 .inventory-tools .model-hint { flex-basis: 100%; }
 .inventory-tools .actions { flex-shrink: 1; min-width: 0; }  /* con el desplegable de modelo, salta de línea en vez de desbordar */

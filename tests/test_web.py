@@ -339,10 +339,14 @@ class PortalTests(unittest.TestCase):
         self.until(lambda: self.store.detail(job_id)["credenciales"]["estado"] not in ("en_cola", "en_curso", "deteniendo"))
         return self.store.detail(job_id)
 
-    def settled_discovery(self, job_id):
-        """Espera a que el descubrimiento deje de estar en marcha y devuelve el detalle."""
-        self.until(lambda: self.store.detail(job_id)["descubrimiento"]["estado"] not in ("en_cola", "en_curso", "deteniendo"))
-        return self.store.detail(job_id)
+    def settled_discovery(self):
+        """Espera a que el descubrimiento DNS de la ficha deje de estar en marcha y devuelve su vista."""
+        self.until(lambda: self.store.dns(self.audit["id"])["descubrimiento"]["estado"]
+                   not in ("en_cola", "en_curso", "deteniendo"))
+        return self.store.dns(self.audit["id"])
+
+    def descubrir(self, payload):
+        return self.request(f"/api/audits/{self.audit['id']}/dns", payload)
 
     def test_credential_test_needs_the_token_and_same_origin(self):
         job = self.create()
@@ -410,38 +414,63 @@ class PortalTests(unittest.TestCase):
         self.assertIn("10.10.1.1", conectados)
 
     def test_discovery_needs_the_token_and_same_origin(self):
-        job = self.create()
+        self.create()
         with patch("keres.web.descubrimiento.sweep") as sweep:
-            for route in ("descubrir", "detener-descubrimiento"):
+            for route in ("dns", "dns-detener"):
                 for headers in ({"X-Keres-Token": "wrong"}, {"Origin": "https://example.org"}):
-                    self.assertEqual(self.request("/api/jobs/" + job["id"] + "/" + route, {}, headers)[0], 403)
-            self.assertIsNone(self.store.detail(job["id"])["descubrimiento"])
+                    url = f"/api/audits/{self.audit['id']}/{route}"
+                    self.assertEqual(self.request(url, {"modo": "nombres"}, headers)[0], 403)
+            self.assertIsNone(self.store.dns(self.audit["id"])["descubrimiento"])
         sweep.assert_not_called()
 
     def test_discovery_needs_the_scope_defined(self):
         audit = self.store.create_audit({"nombre": "Sin alcance", "incluir": ""})
-        job = json.loads(self.request("/api/jobs", payload() | {"auditoria": audit["id"]})[1])
-        self.assertEqual(self.request("/api/jobs/" + job["id"] + "/descubrir", {"modo": "nombres"})[0], 409)
+        self.assertEqual(self.request(f"/api/audits/{audit['id']}/dns", {"modo": "nombres"})[0], 409)
+
+    def test_dns_view_counts_by_range_and_launches_on_the_chosen_ones(self):
+        self.create()
+        self.store.update_audit(self.audit["id"], {"nombre": "Cliente de prueba",
+                                                   "incluir": "10.10.0.0/17  # sede\n10.20.0.0/30"})
+        llamadas = []
+        def sweep(addresses, mode, domain="", *, scope=None, server=None, delay=0.0, tcp=False, stop=None, progress=None):
+            llamadas.append(list(addresses))
+            return [{"ip": addresses[0], "encontrado": True, "nombre": "dns.ejemplo.test", "detalle": "", "error": ""}]
+        with patch("keres.web.descubrimiento.sweep", side_effect=sweep):
+            self.assertEqual(self.descubrir({"modo": "nombres", "rangos": ["192.0.2.0/24"]})[0], 400)  # no es de la ficha
+            self.assertEqual(self.descubrir({"modo": "otro"})[0], 400)
+            self.assertEqual(llamadas, [])
+            self.assertEqual(self.descubrir({"modo": "nombres", "rangos": ["10.20.0.0/30"]})[0], 202)
+            self.settled_discovery()
+        self.assertEqual(llamadas, [["10.20.0.1", "10.20.0.2"]])
+        status, content = self.request(f"/api/audits/{self.audit['id']}/dns?rp=9")
+        self.assertEqual(status, 200)
+        vista = json.loads(content)
+        self.assertEqual(vista["rangos"]["pagina"], 1)  # recortada a las páginas que hay
+        rangos = {r["cidr"]: r for r in vista["rangos"]["filas"]}
+        self.assertEqual((rangos["10.20.0.0/30"]["activos"], rangos["10.20.0.0/30"]["con_nombre"]), (1, 1))
+        self.assertEqual(rangos["10.10.0.0/17"]["motivo"], "sede")
+        self.assertEqual(vista["resultados"]["filas"],
+                         [{"ip": "10.20.0.1", "modo": "nombres", "nombre": "dns.ejemplo.test", "detalle": ""}])
 
     def test_names_discovery_stores_results(self):
-        job = self.create()
+        self.create()
         def sweep(addresses, mode, domain="", *, scope=None, server=None, timeout=2.0, delay=0.0, workers=4, stop=None,
                   progress=None, tcp=False, conectar=None):
             return [{"ip": a, "encontrado": True, "nombre": "host-" + a.split(".")[-1], "detalle": "", "error": ""} for a in addresses[:1]]
         with patch("keres.web.descubrimiento.sweep", side_effect=sweep):
-            self.assertEqual(self.request("/api/jobs/" + job["id"] + "/descubrir", {"modo": "nombres"})[0], 202)
-            detail = self.settled_discovery(job["id"])
-        self.assertEqual(detail["descubrimiento"]["estado"], "completa")
-        self.assertTrue(detail["descubrimiento_resultados"])
-        self.assertTrue(all(r["modo"] == "nombres" for r in detail["descubrimiento_resultados"]))
+            self.assertEqual(self.descubrir({"modo": "nombres"})[0], 202)
+            vista = self.settled_discovery()
+        self.assertEqual(vista["descubrimiento"]["estado"], "completa")
+        self.assertTrue(vista["resultados"]["filas"])
+        self.assertTrue(all(r["modo"] == "nombres" for r in vista["resultados"]["filas"]))
 
     def test_discovery_server_transport_and_delay_are_checked_and_used(self):
-        job = self.create()  # ficha con incluir 10.10.0.0/17
+        self.create()  # ficha con incluir 10.10.0.0/17
         llamadas = []
         def sweep(addresses, mode, domain="", *, scope=None, server=None, delay=0.0, tcp=False, stop=None, progress=None):
             llamadas.append((mode, server, tcp, delay))
             return [{"ip": addresses[0], "encontrado": True, "nombre": "", "detalle": "correcta", "error": ""}]
-        url = "/api/jobs/" + job["id"] + "/descubrir"
+        url = f"/api/audits/{self.audit['id']}/dns"
         with patch("keres.web.descubrimiento.sweep", side_effect=sweep):
             # Preguntar a un servidor es conectar con él: fuera de alcance, no se encola.
             self.assertEqual(self.request(url, {"modo": "nombres", "servidor": "8.8.8.8"})[0], 409)
@@ -450,9 +479,9 @@ class PortalTests(unittest.TestCase):
                 self.assertEqual(self.request(url, {"modo": "nombres"} | mal)[0], 400, mal)
             self.assertEqual(llamadas, [])
             self.assertEqual(self.request(url, {"modo": "nombres", "servidor": " 10.10.0.53 ", "tcp": True})[0], 202)
-            self.settled_discovery(job["id"])
+            self.settled_discovery()
             self.assertEqual(self.request(url, {"modo": "servidores", "tcp": True, "espera": 0.5})[0], 202)
-            self.settled_discovery(job["id"])
+            self.settled_discovery()
         self.assertEqual(llamadas, [("nombres", "10.10.0.53", True, 0.0), ("servidores", None, True, 0.5)])
         with closing(self.store.database()) as con:
             protocolos = [r["protocolo"] for r in con.execute(
@@ -461,7 +490,7 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(protocolos, ["tcp"])
 
     def test_a_host_excluded_mid_sweep_is_not_queried(self):
-        job = self.create()  # ficha con incluir 10.10.0.0/17
+        self.create()  # ficha con incluir 10.10.0.0/17
         consultados, started, release = [], threading.Event(), threading.Event()
         def sweep(addresses, mode, domain="", *, scope=None, server=None, timeout=2.0, delay=0.0, workers=4, stop=None,
                   progress=None, tcp=False, conectar=None):
@@ -474,11 +503,11 @@ class PortalTests(unittest.TestCase):
             return [{"ip": ip, "encontrado": False, "nombre": "", "detalle": "", "error": ""} for ip in consultados]
         with patch("keres.web.descubrimiento.sweep", side_effect=sweep), \
                 patch("keres.web.descubrimiento.expand", return_value=["10.10.0.1", "10.10.0.2"]):
-            self.assertEqual(self.request("/api/jobs/" + job["id"] + "/descubrir", {"modo": "servidores"})[0], 202)
+            self.assertEqual(self.descubrir({"modo": "servidores"})[0], 202)
             started.wait(10)
             self.store.update_audit(self.audit["id"], {"nombre": "Cliente de prueba", "incluir": "10.10.0.0/17", "excluir": "10.10.0.2"})
             release.set()
-            self.settled_discovery(job["id"])
+            self.settled_discovery()
         self.assertNotIn("10.10.0.2", consultados)
 
     def test_networks_route_lists_detected_subnets(self):
@@ -490,16 +519,16 @@ class PortalTests(unittest.TestCase):
         self.assertEqual((status, json.loads(content)), (200, detectado))
 
     def test_a_sweep_error_ends_the_discovery_in_error(self):
-        job = self.create()
+        self.create()
         with patch("keres.web.descubrimiento.sweep", side_effect=ValueError("Dominio inválido: 'x y'")), \
                 redirect_stderr(io.StringIO()):
-            self.assertEqual(self.request("/api/jobs/" + job["id"] + "/descubrir", {"modo": "servidores"})[0], 202)
-            detail = self.settled_discovery(job["id"])
+            self.assertEqual(self.descubrir({"modo": "servidores"})[0], 202)
+            detail = self.settled_discovery()
         self.assertEqual(detail["descubrimiento"]["estado"], "error")
         self.assertIn("Dominio", detail["descubrimiento"]["error"])  # el mensaje de sweep, no un genérico
 
     def test_a_stopped_discovery_is_not_saved_as_complete(self):
-        job = self.create()
+        self.create()
         started, release = threading.Event(), threading.Event()
         release.set()  # el primer descubrimiento termina sin esperar
         def sweep(addresses, mode, domain="", *, scope=None, server=None, timeout=2.0, delay=0.0, workers=4, stop=None,
@@ -509,17 +538,17 @@ class PortalTests(unittest.TestCase):
             return [] if stop() else [{"ip": a, "encontrado": True, "nombre": "host", "detalle": "", "error": ""} for a in addresses]
         with patch("keres.web.descubrimiento.sweep", side_effect=sweep), \
                 patch("keres.web.descubrimiento.expand", return_value=["10.10.0.1", "10.10.0.2"]):
-            self.assertEqual(self.request("/api/jobs/" + job["id"] + "/descubrir", {"modo": "nombres"})[0], 202)
-            self.assertEqual(self.settled_discovery(job["id"])["descubrimiento"]["estado"], "completa")
+            self.assertEqual(self.descubrir({"modo": "nombres"})[0], 202)
+            self.assertEqual(self.settled_discovery()["descubrimiento"]["estado"], "completa")
             started.clear(); release.clear()
-            self.assertEqual(self.request("/api/jobs/" + job["id"] + "/descubrir", {"modo": "nombres"})[0], 202)
+            self.assertEqual(self.descubrir({"modo": "nombres"})[0], 202)
             started.wait(10)
-            self.assertEqual(self.request("/api/jobs/" + job["id"] + "/detener-descubrimiento", {})[0], 200)
+            self.assertEqual(self.request(f"/api/audits/{self.audit['id']}/dns-detener", {})[0], 200)
             release.set()
-            detail = self.settled_discovery(job["id"])
+            detail = self.settled_discovery()
         # A medias no es «completa» ni sustituye al anterior, que se sigue viendo (docs/CONTRATOS.md 0.4).
         self.assertEqual(detail["descubrimiento"]["estado"], "interrumpida")
-        self.assertEqual(sorted(r["ip"] for r in detail["descubrimiento_resultados"]), ["10.10.0.1", "10.10.0.2"])
+        self.assertEqual(sorted(r["ip"] for r in detail["resultados"]["filas"]), ["10.10.0.1", "10.10.0.2"])
 
     def catalogo_temporal(self):
         tmp = Path(self.temp.name) / "credenciales.json"

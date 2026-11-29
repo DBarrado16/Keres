@@ -207,29 +207,30 @@ class ImportTests(unittest.TestCase):
 
     def test_discovery_names_become_asset_observations(self):
         self.load_in_scope("lunes")
-        disc = auditoria.start_discovery(self.con, "lunes", {"modo": "nombres"})
+        disc = auditoria.start_discovery(self.con, self.audit, {"modo": "nombres"}, "DNS")
         self.assertTrue(auditoria.begin_discovery(self.con, disc))
         auditoria.finish_discovery(self.con, disc, [self.discovery_row("192.0.2.10", "nombres", nombre="dc.local"),
                                                    self.discovery_row("203.0.113.9", "nombres", nombre="fuera")])
-        self.assertEqual(auditoria.discovery_status(self.con, "lunes"), {"estado": "completa", "error": ""})
-        res = auditoria.discovery_results(self.con, "lunes")  # 203.0.113.9 no está en 192.0.2.0/24: no sale
+        self.assertEqual(auditoria.discovery_status(self.con, disc),
+                         {"estado": "completa", "error": "", "opciones": {"modo": "nombres"}})
+        res = auditoria.discovery_results(self.con, self.audit)  # 203.0.113.9 no está en 192.0.2.0/24: no sale
         self.assertEqual([(r["ip"], r["nombre"]) for r in res], [("192.0.2.10", "dc.local")])
 
     def test_discovery_servers_become_a_udp53_service(self):
         self.load_in_scope("lunes")
-        disc = auditoria.start_discovery(self.con, "lunes", {"modo": "servidores"})
+        disc = auditoria.start_discovery(self.con, self.audit, {"modo": "servidores"}, "DNS")
         auditoria.begin_discovery(self.con, disc)
         auditoria.finish_discovery(self.con, disc, [self.discovery_row("192.0.2.10", "servidores", detalle="correcta; 1 respuesta(s)")])
         fila = self.con.execute(
             "SELECT s.protocolo, s.puerto, o.nombre FROM observacion o JOIN servicio s ON s.id = o.servicio_id "
             "JOIN activo a ON a.id = s.activo_id WHERE a.ip = '192.0.2.10' AND s.puerto = 53").fetchone()
         self.assertEqual((fila["protocolo"], fila["puerto"], fila["nombre"]), ("udp", 53, "domain"))
-        self.assertEqual([r["detalle"] for r in auditoria.discovery_results(self.con, "lunes")], ["correcta; 1 respuesta(s)"])
+        self.assertEqual([r["detalle"] for r in auditoria.discovery_results(self.con, self.audit)], ["correcta; 1 respuesta(s)"])
 
     def test_re_discovering_does_not_duplicate_assets_or_services(self):
         self.load_in_scope("lunes")
         for _ in range(2):
-            disc = auditoria.start_discovery(self.con, "lunes", {"modo": "servidores"})
+            disc = auditoria.start_discovery(self.con, self.audit, {"modo": "servidores"}, "DNS")
             auditoria.begin_discovery(self.con, disc)
             auditoria.finish_discovery(self.con, disc, [self.discovery_row("192.0.2.77", "servidores", detalle="correcta; 0 respuesta(s)")])
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM activo WHERE ip = '192.0.2.77'").fetchone()[0], 1)
@@ -238,10 +239,10 @@ class ImportTests(unittest.TestCase):
 
     def test_only_found_discovery_rows_are_stored(self):
         self.load_in_scope("lunes")
-        disc = auditoria.start_discovery(self.con, "lunes", {"modo": "nombres"})
+        disc = auditoria.start_discovery(self.con, self.audit, {"modo": "nombres"}, "DNS")
         auditoria.begin_discovery(self.con, disc)
         auditoria.finish_discovery(self.con, disc, [self.discovery_row("192.0.2.10", "nombres", encontrado=False)])
-        self.assertEqual(auditoria.discovery_results(self.con, "lunes"), [])  # lo no encontrado no se guarda
+        self.assertEqual(auditoria.discovery_results(self.con, self.audit), [])  # lo no encontrado no se guarda
 
     # --- Ejecución `vuln` (cruce de vulnerabilidades por CPE) ---
 
